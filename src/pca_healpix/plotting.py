@@ -1,0 +1,583 @@
+from __future__ import annotations
+
+import healpy as hp
+import matplotlib.pyplot as plt
+import numpy as np
+
+from typing import Optional, List
+
+def plot_eigenvalues(
+        eigenvalues: np.ndarray, 
+        out_path: str = None, 
+        use_clusters: bool = False) -> None:
+    
+    if use_clusters:
+        eigenvalues = np.mean(eigenvalues, axis=0)
+        std_eigenvalues = np.std(eigenvalues, axis=0)
+    
+    x = np.arange(1, eigenvalues.shape[0] + 1)
+
+    fig, ax = plt.subplots(figsize=(7, 4))
+    ax.plot(x, eigenvalues, marker="o")
+    if use_clusters:
+        ax.fill_between(
+            x, eigenvalues + std_eigenvalues,
+            eigenvalues - std_eigenvalues, alpha=0.1)
+    ax.set_yscale("log")
+    ax.set_xlabel("Component index")
+    ax.set_ylabel("Eigenvalue")
+    ax.set_title("PCA Eigenvalues")
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    if out_path is not None:
+        fig.savefig(out_path, dpi=160)
+    return fig, ax
+
+
+def plot_eigenvectors(
+    freqs_GHz: np.ndarray,
+    eigenvectors: np.ndarray,
+    out_path: str = None,
+    masks: np.ndarray = None,
+):
+    fig, ax = plt.subplots(figsize=(8, 5))
+    
+    n_components = eigenvectors.shape[0]
+    
+    if eigenvectors.ndim == 3:
+        # Calculate mean and std over the last axis (samples/realizations)
+        if masks is None:
+            means = np.nanmean(eigenvectors, axis=2)
+            stds = np.nanstd(eigenvectors, axis=2)
+        else:
+            means, stds = np.zeros((n_components, freqs_GHz.size)), np.zeros((n_components, freqs_GHz.size))
+            for i, mask in enumerate(masks):
+                means[:, i] = np.mean(eigenvectors[:, i, mask==1], axis=1)
+                stds[:, i] = np.mean(eigenvectors[:, i, mask==1], axis=1)
+
+        
+        for ci in range(n_components):
+            # Plot the mean
+            p = ax.plot(freqs_GHz, means[ci], marker=".", label=f"PC{ci+1}")
+            color = p[0].get_color()
+            # Shade the standard deviation region
+            ax.fill_between(
+                freqs_GHz,
+                means[ci] - stds[ci],
+                means[ci] + stds[ci],
+                color=color,
+                alpha=0.2
+            )
+    else:
+        # Standard 2D behavior
+        for ci in range(n_components):
+            ax.plot(freqs_GHz, eigenvectors[ci], marker=".", label=f"PC{ci+1}")
+            
+    ax.set_xscale("log")
+    ax.set_xlabel("Frequency [GHz]")
+    ax.set_ylabel("Eigenvector amplitude")
+    ax.set_title("PCA Eigenvectors vs Frequency")
+    ax.grid(alpha=0.3)
+    ax.legend(ncol=2, fontsize=8)
+    fig.tight_layout()
+    
+    if out_path is not None:
+        fig.savefig(out_path, dpi=160)
+        
+    return fig, ax
+
+
+
+def plot_m_components_healpy(
+    M: np.ndarray, 
+    eigenvalues: Optional[np.ndarray] = None,
+    n_cols: int = 3,
+    figsize: Optional[tuple] = None,
+    cmap: str = "coolwarm",
+    norm: str = "hist",
+    max_components: Optional[int] = None,
+    title: Optional[str] = None,
+    save_path: Optional[str] = None,
+    dpi: int = 150
+) -> plt.Figure:
+    """
+    Plot PCA spatial components in M (n_pix x n_components) as HEALPix maps in a grid.
+    
+    Parameters
+    ----------
+    M : np.ndarray
+        Array of shape (n_pix, n_components) containing PCA spatial components
+    eigenvalues : np.ndarray, optional
+        Eigenvalues for each component to display variance percentages
+    n_cols : int
+        Number of columns in the grid layout
+    figsize : tuple, optional
+        Figure size (width, height). If None, auto-calculated based on grid size
+    cmap : str
+        Colormap for the maps
+    norm : str
+        Normalization method ('hist', 'log', or None)
+    max_components : int, optional
+        Maximum number of components to plot. If None, plot all
+    title : str, optional
+        Overall figure title
+    save_path : str, optional
+        Path to save the figure
+    dpi : int
+        DPI for saved figure
+        
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The created figure
+        
+    Examples
+    --------
+    >>> fig = plot_m_components_healpy(M, eigenvalues, n_cols=4)
+    >>> fig = plot_m_components_healpy(M, max_components=6, save_path='components.png')
+    """
+    if M.ndim != 2:
+        raise ValueError("M must be 2D with shape (n_pix, n_components).")
+    
+    n_pix, n_components = M.shape
+    
+    # Validate n_pix corresponds to a valid nside
+    nside = hp.npix2nside(n_pix)
+    
+    # Limit number of components if requested
+    if max_components is not None:
+        n_components = min(n_components, max_components)
+    
+    # Calculate percentage if eigenvalues provided
+    percentage = None
+    if eigenvalues is not None:
+        percentage = eigenvalues / eigenvalues.sum() * 100
+    
+    # Calculate grid dimensions
+    n_rows = int(np.ceil(n_components / n_cols))
+    
+    # Auto-calculate figure size if not provided
+    if figsize is None:
+        fig_width = 5 * n_cols
+        fig_height = 4 * n_rows
+        figsize = (fig_width, fig_height)
+    
+    # Create figure with subplots
+    fig = plt.figure(figsize=figsize)
+    
+    if title is not None:
+        fig.suptitle(title, fontsize=16, y=0.98)
+    
+    # Plot each component
+    for ci in range(n_components):
+        component_map = np.asarray(M[:, ci], dtype=float)
+        
+        # Create subplot
+        plt.subplot(n_rows, n_cols, ci + 1)
+        
+        # Create title with or without percentage
+        if percentage is not None:
+            comp_title = f"Component {ci+1}\n({percentage[ci]:.2f}%)"
+        else:
+            comp_title = f"Component {ci+1}"
+        
+        # Plot mollview map
+        hp.mollview(
+            component_map,
+            title=comp_title,
+            cmap=cmap,
+            norm=norm,
+            hold=True,
+            sub=(n_rows, n_cols, ci + 1),
+            cbar=True,
+            notext=True,
+        )
+        
+        # Add graticule for reference
+        hp.graticule(verbose=False)
+    
+    plt.tight_layout()
+    
+    # Save if path provided
+    if save_path is not None:
+        plt.savefig(save_path, dpi=dpi, bbox_inches='tight')
+        print(f"Figure saved to: {save_path}")
+    
+    return fig
+
+
+
+def plot_freq_maps(
+    maps: np.ndarray,
+    freqs: np.ndarray,
+    n_cols: int = 5,
+    figsize: Optional[tuple] = None,
+    cmap: str = "coolwarm",
+    norm: str = "hist",
+    title: Optional[str] = None,
+    save_path: Optional[str] = None,
+    dpi: int = 150,
+    unit: str = "",
+    symmetric_scale: bool = False,
+    add_graticule: bool = True,
+    **plot_kwargs
+) -> plt.Figure:
+    """
+    Plot maps in a grid layout.
+    
+    Parameters
+    ----------
+    residuals : np.ndarray
+        Array of shape (n_freq, n_pix) containing residual maps
+    freqs : np.ndarray
+        Array of frequencies in GHz
+    n_cols : int
+        Number of columns in the grid layout
+    figsize : tuple, optional
+        Figure size (width, height). If None, auto-calculated based on grid size
+    cmap : str
+        Colormap for the maps
+    norm : str
+        Normalization method ('hist', 'log', or None)
+    title : str, optional
+        Overall figure title
+    save_path : str, optional
+        Path to save the figure
+    dpi : int
+        DPI for saved figure
+    unit : str
+        Unit string to display in titles (e.g., "MJy/sr", "μK")
+    symmetric_scale : bool
+        If True, use symmetric color scale around zero
+    add_graticule : bool
+        Whether to add coordinate graticule
+    **plot_kwargs
+        Additional keyword arguments passed to hp.mollview
+        
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The created figure
+        
+    Examples
+    --------
+    >>> fig = plot_residuals_healpy(residuals, freqs, n_cols=5)
+    >>> fig = plot_residuals_healpy(
+    ...     residuals, freqs, n_cols=5, 
+    ...     title='PCA Residuals', unit='MJy/sr'
+    ... )
+    """
+    if maps.ndim == 1:
+        # Single map
+        maps = maps[np.newaxis, :]
+    
+    n_freq = len(maps)
+    
+    if len(freqs) != n_freq:
+        raise ValueError(f"Number of frequencies ({len(freqs)}) must match "
+                        f"number of residual maps ({n_freq})")
+    
+    # Validate HEALPix resolution
+    n_pix = maps.shape[1] if maps.ndim == 2 else maps.shape[0]
+    nside = hp.npix2nside(n_pix)
+    
+    # Calculate grid dimensions
+    n_rows = int(np.ceil(n_freq / n_cols))
+    
+    # Auto-calculate figure size if not provided
+    if figsize is None:
+        fig_width = 4 * n_cols
+        fig_height = 3.5 * n_rows
+        figsize = (fig_width, fig_height)
+    
+    # Create figure
+    fig = plt.figure(figsize=figsize)
+    
+    if title is not None:
+        fig.suptitle(title, fontsize=16, y=0.98)
+    
+    # Calculate global min/max for symmetric scale if requested
+    vmin, vmax = None, None
+    if symmetric_scale:
+        abs_max = np.max(np.abs(maps[~np.isnan(maps)]))
+        vmin, vmax = -abs_max, abs_max
+    
+    # Default plot kwargs
+    default_kwargs = {
+        'cmap': cmap,
+        'norm': norm,
+        'cbar': True,
+        'notext': True,
+    }
+    
+    if vmin is not None and vmax is not None:
+        default_kwargs['min'] = vmin
+        default_kwargs['max'] = vmax
+    
+    default_kwargs.update(plot_kwargs)
+    
+    # Plot each map
+    for i, (freq, m) in enumerate(zip(freqs, maps)):
+        m = np.asarray(m, dtype=float)
+        
+        # Create subplot
+        plt.subplot(n_rows, n_cols, i + 1)
+        
+        # Create title
+        if unit:
+            map_title = f"{freq:.1f} GHz\n[{unit}]"
+        else:
+            map_title = f"{freq:.1f} GHz"
+        
+        # Plot mollview map
+        hp.mollview(
+            m,
+            title=map_title,
+            hold=True,
+            sub=(n_rows, n_cols, i + 1),
+            **default_kwargs
+        )
+        
+        # Add graticule
+        if add_graticule:
+            hp.graticule(verbose=False)
+    
+    plt.tight_layout()
+    
+    # Save if path provided
+    if save_path is not None:
+        plt.savefig(save_path, dpi=dpi, bbox_inches='tight')
+        print(f"Figure saved to: {save_path}")
+    
+    return fig
+
+
+def plot_residuals_statistics(
+    residuals: np.ndarray,
+    freqs: np.ndarray,
+    figsize: tuple = (12, 8),
+    save_path: Optional[str] = None
+) -> plt.Figure:
+    """
+    Plot residual statistics (RMS, mean, std) as a function of frequency.
+    
+    Parameters
+    ----------
+    residuals : np.ndarray
+        Array of shape (n_freq, n_pix) containing residual maps
+    freqs : np.ndarray
+        Array of frequencies in GHz
+    figsize : tuple
+        Figure size
+    save_path : str, optional
+        Path to save the figure
+        
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The created figure
+    """
+    n_freq = len(residuals)
+    
+    # Calculate statistics for each frequency
+    rms_vals = np.zeros(n_freq)
+    mean_vals = np.zeros(n_freq)
+    std_vals = np.zeros(n_freq)
+    
+    for i, res_map in enumerate(residuals):
+        # Exclude UNSEEN pixels
+        valid_mask = ~np.isclose(res_map, hp.UNSEEN)
+        valid_data = res_map[valid_mask]
+        
+        rms_vals[i] = np.sqrt(np.mean(valid_data**2))
+        mean_vals[i] = np.mean(valid_data)
+        std_vals[i] = np.std(valid_data)
+    
+    # Create figure with subplots
+    fig, axes = plt.subplots(3, 1, figsize=figsize, sharex=True)
+    
+    # RMS plot
+    axes[0].plot(freqs, rms_vals, 'o-', linewidth=2, markersize=6)
+    axes[0].set_ylabel('RMS', fontsize=12)
+    axes[0].grid(True, alpha=0.3)
+    axes[0].set_title('Residual Statistics vs Frequency', fontsize=14)
+    
+    # Mean plot
+    axes[1].plot(freqs, mean_vals, 'o-', linewidth=2, markersize=6, color='C1')
+    axes[1].axhline(0, color='k', linestyle='--', alpha=0.5)
+    axes[1].set_ylabel('Mean', fontsize=12)
+    axes[1].grid(True, alpha=0.3)
+    
+    # Std plot
+    axes[2].plot(freqs, std_vals, 'o-', linewidth=2, markersize=6, color='C2')
+    axes[2].set_ylabel('Std Dev', fontsize=12)
+    axes[2].set_xlabel('Frequency [GHz]', fontsize=12)
+    axes[2].grid(True, alpha=0.3)
+    
+    plt.tight_layout()
+    
+    if save_path is not None:
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Statistics figure saved to: {save_path}")
+    
+    return fig
+
+
+def plot_residuals_comparison(
+    residuals: np.ndarray,
+    original: np.ndarray,
+    freqs: np.ndarray,
+    n_cols: int = 5,
+    max_freq: int = 10,
+    figsize: Optional[tuple] = None,
+    title: Optional[str] = None,
+    save_path: Optional[str] = None
+) -> plt.Figure:
+    """
+    Plot side-by-side comparison of original maps and residuals.
+    
+    Parameters
+    ----------
+    residuals : np.ndarray
+        Array of shape (n_freq, n_pix) containing residual maps
+    original : np.ndarray
+        Array of shape (n_freq, n_pix) containing original maps
+    freqs : np.ndarray
+        Array of frequencies in GHz
+    n_cols : int
+        Number of columns (frequency channels) to show
+    max_freq : int
+        Maximum number of frequencies to plot
+    figsize : tuple, optional
+        Figure size
+    title : str, optional
+        Overall figure title
+    save_path : str, optional
+        Path to save the figure
+        
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The created figure
+    """
+    n_freq = min(len(residuals), max_freq)
+    n_rows = 2  # Original and residual
+    
+    if figsize is None:
+        figsize = (4 * n_freq, 8)
+    
+    fig = plt.figure(figsize=figsize)
+    
+    if title is not None:
+        fig.suptitle(title, fontsize=16, y=0.98)
+    
+    for i in range(n_freq):
+        # Plot original
+        plt.subplot(n_rows, n_freq, i + 1)
+        hp.mollview(
+            original[i],
+            title=f"Original\n{freqs[i]:.1f} GHz",
+            hold=True,
+            sub=(n_rows, n_freq, i + 1),
+            cmap='viridis',
+            cbar=True,
+            notext=True
+        )
+        hp.graticule(verbose=False)
+        
+        # Plot residual
+        plt.subplot(n_rows, n_freq, n_freq + i + 1)
+        hp.mollview(
+            residuals[i],
+            title=f"Residual\n{freqs[i]:.1f} GHz",
+            hold=True,
+            sub=(n_rows, n_freq, n_freq + i + 1),
+            cmap='coolwarm',
+            norm='hist',
+            cbar=True,
+            notext=True
+        )
+        hp.graticule(verbose=False)
+    
+    plt.tight_layout()
+    
+    if save_path is not None:
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Comparison figure saved to: {save_path}")
+    
+    return fig
+
+
+def plot_transformation_matrix(
+    transformation_matrix: np.ndarray,
+    pca_labels: List[str],
+    sed_labels: List[str],
+    save_path: Optional[str] = None,
+) -> plt.Figure:
+    n_comp = min(transformation_matrix.shape)
+    fig, ax = plt.subplots(figsize=(7.5, 7))
+    cax = ax.matshow(transformation_matrix, cmap='RdBu_r', vmin=-1, vmax=1)
+
+    cbar = fig.colorbar(cax, fraction=0.046, pad=0.04)
+    cbar.set_label('Mixing Weight (Projection)', rotation=270, labelpad=15)
+
+    ax.set_xticks(np.arange(len(pca_labels[:n_comp])))
+    ax.set_yticks(np.arange(len(sed_labels[:n_comp])))
+    ax.set_xticklabels(pca_labels[:n_comp])
+    ax.set_yticklabels(sed_labels[:n_comp])
+
+
+    ax.set_xlabel('Eigenvectors', fontsize=12, labelpad=10)
+    ax.set_ylabel('Orthonormal base - Moments expansion', fontsize=12, labelpad=10)
+    ax.set_title('Transformation Matrix', fontsize=14, pad=20)
+
+    # 5. Loop over data dimensions and create text annotations.
+    # This puts the actual numbers inside the colored boxes.
+    for i in range(transformation_matrix.shape[0]):
+        for j in range(transformation_matrix.shape[1]):
+            val = transformation_matrix[i, j]
+            # Change text color based on background for readability
+            text_color = "white" if abs(val) > 0.5 else "black"
+            ax.text(j, i, f"{val:.2f}",
+                    ha="center", va="center", color=text_color, fontsize=12, weight='bold')
+
+    plt.tight_layout()
+    if save_path is not None:
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Figure saved to: {save_path}")
+    return fig, ax
+
+def plot_comp_eigenvectors_me_basis(
+    freqs: np.ndarray,
+    eigenvectors: np.ndarray,
+    me_basis: np.ndarray,
+    pca_labels: List[str],
+    sed_labels: List[str],
+    ncols: int = 3,
+    save_path: Optional[str] = None
+) -> plt.Figure:
+    n_base = len(eigenvectors)
+    nrows = n_base // ncols + (1 if n_base % ncols > 0 else 0)
+
+    d_figsize = {2: (10, 1.5 * 3 * nrows ), 3: (14, 1.5 * 3 * nrows)}
+    fig, axes = plt.subplots(nrows, ncols, figsize=d_figsize[ncols])
+
+    ax_flat = axes.flatten()
+
+    for i, eigenvector in enumerate(eigenvectors):
+        ax_flat[i].plot(freqs, eigenvector, lw=2, ls="-", label=f'Eigenvector', color=f'C{0}')
+        ax_flat[i].plot(freqs, me_basis[i], lw=2, ls="--", label=f'ME base ({sed_labels[i]})', c=f'C{1}')
+
+        ax_flat[i].legend(frameon=False, ncol=1)
+        ax_flat[i].set_xscale("log")
+        ax_flat[i].set_title(pca_labels[i])
+        if i >= (nrows -1) * ncols:
+            ax_flat[i].set_xlabel(r'$\nu$ [GHz]', fontsize=12)
+
+    for j in range(i+1, len(ax_flat)):
+        ax_flat[j].set_axis_off()
+
+    if save_path is not None:
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Figure saved to: {save_path}")
+    return fig, axes

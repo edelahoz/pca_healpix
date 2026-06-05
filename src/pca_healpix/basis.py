@@ -1,5 +1,5 @@
 import numpy as np
-from .models import MBB, PowLaw, CMBAnisotropies
+from .models import MBB, PowLaw, CMBAnisotropies, AMESpDust
 
 def build_expansion_matrix(sed_components):
     """
@@ -64,11 +64,18 @@ def generate_me_basis(
         dust_terms=None, A_d_map=None, beta_d_map=None, T_d_map=None, nu_d=None,
         synch_terms=None, A_s_map=None, beta_s_map=None, nu_s=None,
         cmb_terms=None, cmb_map=None,
-        uds_conv=1, uds_conv_cmb=1,
+        uds_conv=1, uds_conv_cmb=1, 
+        ff_terms=None, ff_model='powerlaw', A_ff_map=None, 
+        beta_ff_map=None, nu_ff=None,
+        ame_terms=None, A_a_map=None, nu_a=None,
+        nu_peak_map=None, nu_peak_ref=None,
+        ame2_terms=None, A_a2_map=None, nu_a2=None,
+        nu_peak2_map=None, nu_peak2_ref=None,
     ):
     D_COMPS = {}
-    if dust_terms is not None:
+    if dust_terms:
         dust = MBB(
+            name='d',
             A_map=A_d_map, 
             beta_map=beta_d_map, 
             T_map=T_d_map, 
@@ -86,8 +93,9 @@ def generate_me_basis(
             "maps": dust_maps,
         }
 
-    if synch_terms is not None: 
+    if synch_terms: 
         synch = PowLaw(
+            name='s',
             A_map=A_s_map, 
             beta_map=beta_s_map, 
             nu0=nu_s, 
@@ -104,6 +112,7 @@ def generate_me_basis(
         }
     if cmb_terms:
         cmb = CMBAnisotropies(
+            name='c',
             T_map=cmb_map,
             uds_conv=uds_conv_cmb,
         )
@@ -116,6 +125,57 @@ def generate_me_basis(
             "labels": cmb_labels,
             "maps": cmb_maps,
         }
+    if ff_terms:
+        if ff_model == "powerlaw":
+            freefree = PowLaw(
+                name='ff',
+                A_map=A_ff_map, 
+                beta_map=beta_ff_map, 
+                nu0=nu_ff, 
+                uds_conv=uds_conv
+            )
+        else:
+            raise NotImplementedError
+        
+        ff_comps, ff_labels = freefree.get_expansion(freqs, terms=ff_terms)
+        ff_maps = freefree.get_coefficient_maps(terms=ff_terms)
+
+        D_COMPS["f"] = {
+            "comps": ff_comps,
+            "labels": ff_labels,
+            "maps": ff_maps,
+        }
+    if ame_terms:
+        
+        ame = AMESpDust(
+            name="a", 
+            uds_conv=uds_conv, 
+            A_map=A_a_map, 
+            nu_peak_map=nu_peak_map, 
+            nu_ref=nu_a, 
+            nu_peak_ref=nu_peak_ref
+        )
+        ame_comps, ame_labels = ame.get_expansion(freqs, terms=ame_terms)
+        ame_maps = ame.get_coefficient_maps(terms=ame_terms)
+
+        D_COMPS["a"] = {
+            "comps": ame_comps,
+            "labels": ame_labels,
+            "maps": ame_maps,
+        }
+    if ame2_terms:
+        ame2 = AMESpDust(
+            name="a2", 
+            uds_conv=uds_conv, 
+            A_map=A_a2_map, 
+            nu_peak_map=nu_peak2_map, 
+            nu_ref=nu_a2, 
+            nu_peak_ref=nu_peak2_ref
+        )
+        ame2_comps, ame2_labels = ame2.get_expansion(freqs, terms=ame2_terms)
+        ame2_maps = ame2.get_coefficient_maps(terms=ame2_terms)
+        D_COMPS["a2"] = {"comps": ame2_comps, "labels": ame2_labels, "maps": ame2_maps}
+
 
     sed_expansion = []
     sed_labels = []

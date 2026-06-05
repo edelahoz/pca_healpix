@@ -197,8 +197,8 @@ class MBB(MomentExpansionSED):
             S_b = np.log(freqs / self.nu0) * S_0
             S_T = S_0 / self.T * (f_x - f_x0)
             
-            terms['b'] = (S_b, rf"$S_{{{self.name[0]},\beta}}$")
-            terms['T'] = (S_T, rf"$S_{{{self.name[0]},T}}$")
+            terms['b'] = (S_b, rf"$S_{{{self.name},\beta}}$")
+            terms['T'] = (S_T, rf"$S_{{{self.name},T}}$")
 
         if n_dev >= 2:
             g_x  = f_x * (1 - (x / np.expm1(x)))
@@ -208,9 +208,9 @@ class MBB(MomentExpansionSED):
             S_bT = np.log(freqs / self.nu0) * S_T
             S_TT = S_T / self.T * (f_x - f_x0) - (S_T / self.T) - (S_0 / self.T ** 2) * (g_x - g_x0)
             
-            terms['bb'] = (S_bb, rf"$S_{{{self.name[0]},\beta^2}}$")
-            terms['bT'] = (S_bT, rf"$S_{{{self.name[0]},\beta T}}$")
-            terms['TT'] = (S_TT, rf"$S_{{{self.name[0]},T^2}}$")
+            terms['bb'] = (S_bb, rf"$S_{{{self.name},\beta^2}}$")
+            terms['bT'] = (S_bT, rf"$S_{{{self.name},\beta T}}$")
+            terms['TT'] = (S_TT, rf"$S_{{{self.name},T^2}}$")
             
         if n_dev >= 3:
             h_x  = x * g_x * (1 - x / np.expm1(x)) 
@@ -222,9 +222,9 @@ class MBB(MomentExpansionSED):
             S_bbT = np.log(freqs / self.nu0) ** 2 * S_T
             S_bTT = np.log(freqs / self.nu0) * S_TT
             
-            terms['bbb'] = (S_bbb, rf"$S_{{{self.name[0]},\beta^3}}$")
-            terms['bbT'] = (S_bbT, rf"$S_{{{self.name[0]},\beta^2 T}}$")
-            terms['bTT'] = (S_bTT, rf"$S_{{{self.name[0]},\beta T^2}}$")
+            terms['bbb'] = (S_bbb, rf"$S_{{{self.name},\beta^3}}$")
+            terms['bbT'] = (S_bbT, rf"$S_{{{self.name},\beta^2 T}}$")
+            terms['bTT'] = (S_bTT, rf"$S_{{{self.name},\beta T^2}}$")
             raise NotImplementedError("Missing TTT derivative")
 
         return terms
@@ -267,10 +267,10 @@ class PowLaw(MomentExpansionSED):
 
     def _compute_terms(self, freqs, n_dev=2):
         S_0 = (freqs / self.nu0) ** self.beta * self.uds_conv
-        terms = {'0': (S_0, rf"$S_{self.name[0]}$")}
+        terms = {'0': (S_0, rf"$S_{self.name}$")}
         
         for n in range(1, n_dev + 1):
-            terms[n * 'b'] = ((np.log(freqs / self.nu0) ** n) * S_0, rf"$S_{{{self.name[0]},\beta^{n}}}$" if n > 1 else rf"$S_{{{self.name[0]},\beta}}$")
+            terms[n * 'b'] = ((np.log(freqs / self.nu0) ** n) * S_0, rf"$S_{{{self.name},\beta^{n}}}$" if n > 1 else rf"$S_{{{self.name},\beta}}$")
 
             
         return terms
@@ -305,14 +305,14 @@ class CMBAnisotropies(MomentExpansionSED):
             
             # First derivative w.r.t T (Standard CMB Anisotropy SED)
             S_T = (S_0 / self.T_CMB) * f_x
-            terms['T'] = (S_T, rf"$S_{{{self.name[0]},T}}$")
+            terms['T'] = (S_T, rf"$S_{{{self.name},T}}$")
 
         if n_dev >= 2:
             g_x = f_x * (1 - (x / np.expm1(x)))
             
             # Second derivative w.r.t T
             S_TT = (S_T / self.T_CMB) * f_x - (S_T / self.T_CMB) - (S_0 / self.T_CMB**2) * g_x
-            terms['TT'] = (S_TT, rf"$S_{{{self.name[0]},T^2}}$")
+            terms['TT'] = (S_TT, rf"$S_{{{self.name},T^2}}$")
             
         if n_dev >= 3:
             h_x = x * g_x * (1 - x / np.expm1(x))
@@ -320,7 +320,7 @@ class CMBAnisotropies(MomentExpansionSED):
             # Third derivative w.r.t T
             S_TTT = (S_TT / self.T_CMB) * f_x - (2 * S_TT / self.T_CMB) - (S_T / self.T_CMB**2) * g_x \
                     + (S_T / self.T_CMB**2) * f_x - (S_T / self.T_CMB**2) * g_x - (S_0 / self.T_CMB**3) * h_x
-            terms['TTT'] = (S_TTT, rf"$S_{{{self.name[0]},T^3}}$")
+            terms['TTT'] = (S_TTT, rf"$S_{{{self.name},T^3}}$")
 
         return terms
 
@@ -340,7 +340,7 @@ class CMBAnisotropies(MomentExpansionSED):
 
 class AMESpDust(MomentExpansionSED):
     """AME SpDust Model matching PySM3's a1 component."""
-    N_DEV_MAX = 1
+    N_DEV_MAX = 2  # Updated to support up to 2nd derivative
 
     def __init__(self, name="ame", uds_conv=1, A_map=None, nu_peak_map=None, nu_ref=None, nu_peak_ref=None):
         super().__init__(name, uds_conv=uds_conv)
@@ -355,9 +355,9 @@ class AMESpDust(MomentExpansionSED):
 
         self.nu_ref = nu_ref
         self.nu_peak_ref = nu_peak_ref
+        self.delta_nu_peak = 0.1
 
-
-    def _compute_terms(self, freqs, n_dev=1, delta_nu=0.1):
+    def _compute_terms(self, freqs, n_dev=1):
         S_0 = get_spdust_sed(
             freqs, 
             nu_peak=self.nu_peak, 
@@ -365,34 +365,49 @@ class AMESpDust(MomentExpansionSED):
             nu_peak_ref=self.nu_peak_ref, 
             uds_conv=self.uds_conv
         )
-        terms = {'0': (S_0, rf"$S_{self.name[0]}$")}
+        terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
         
         if n_dev >= 1:
             comp_plus = get_spdust_sed(
                 freqs, 
-                nu_peak=self.nu_peak + delta_nu, 
+                nu_peak=self.nu_peak + self.delta_nu_peak, 
                 nu_ref=self.nu_ref, 
                 nu_peak_ref=self.nu_peak, 
                 uds_conv=self.uds_conv
             )
             comp_minus = get_spdust_sed(
                 freqs, 
-                nu_peak=self.nu_peak - delta_nu, 
+                nu_peak=self.nu_peak - self.delta_nu_peak, 
                 nu_ref=self.nu_ref, 
                 nu_peak_ref=self.nu_peak, 
                 uds_conv=self.uds_conv
             )
-            S_p = (comp_plus - comp_minus) / (2 * delta_nu)
-            terms['p'] = (S_p, rf"$S_{{{self.name[0]},\\nu}}$")
+            
+            # 1st Derivative (Central Difference)
+            S_p = (comp_plus - comp_minus) / (2 * self.delta_nu_peak)
+            terms['p'] = (S_p, rf"$S_{{{self.name},\nu}}$")
+            
+        if n_dev >= 2:
+            # 2nd Derivative (Central Difference)
+            S_pp = (comp_plus - 2 * S_0 + comp_minus) / (self.delta_nu_peak ** 2)
+            terms['pp'] = (S_pp, rf"$S_{{{self.name},\nu\nu}}$")
             
         return terms
 
     def _compute_coefficient_maps(self, n_dev=1):
+        # Taylor expansion offset (delta)
         d_p = self.nu_peak_map - self.nu_peak
 
         coeff = {'0': self.A_map}
+        
         if n_dev >= 1:
-            coeff['p'] =  self.A_map * d_p,
+            # 1st order Taylor term (removed trailing comma bug)
+            coeff['p'] = self.A_map * d_p
+            
+        if n_dev >= 2:
+            # 2nd order Taylor term: (1/2) * f'' * (delta)^2
+            coeff['pp'] = self.A_map * 0.5 * (d_p ** 2)
+            
         return coeff
     
 class FreeFree(MomentExpansionSED):
@@ -414,18 +429,18 @@ class FreeFree(MomentExpansionSED):
 
     def _compute_terms(self, freqs, n_dev=1, delta_Te=100.0):
         S_0 = get_freefree_sed(freqs, self.Te, uds_conv=self.uds_conv)
-        terms = {'0': (S_0, rf"$S_{{{self.name[0]}}}$")}
+        terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
         
         if n_dev >= 1:
             S_plus = get_freefree_sed(freqs, self.Te + delta_Te, uds_conv=self.uds_conv)
             S_minus = get_freefree_sed(freqs, self.Te - delta_Te, uds_conv=self.uds_conv)
             
             S_T = (S_plus - S_minus) / (2 * delta_Te)
-            terms['T'] = (S_T, rf"$S_{{{self.name[0]},T_e}}$")
+            terms['T'] = (S_T, rf"$S_{{{self.name},T_e}}$")
             
         if n_dev >= 2:
             S_TT = (S_plus - 2*S_0 + S_minus) / (delta_Te**2)
-            terms['TT'] = (S_TT, rf"$S_{{{self.name[0]},T_e^2}}$")
+            terms['TT'] = (S_TT, rf"$S_{{{self.name},T_e^2}}$")
             
         return terms
 

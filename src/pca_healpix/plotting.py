@@ -3,6 +3,7 @@ from __future__ import annotations
 import healpy as hp
 import matplotlib.pyplot as plt
 import numpy as np
+import math
 
 from typing import Optional, List
 
@@ -655,3 +656,119 @@ def plot_map_prediction_residuals(
         plt.savefig(save_path, bbox_inches='tight')
         
     return fig, axes
+
+def plot_ttplot_pca_predicted(maps_true, M_predicted, comp_names=None, cmap='plasma'):
+    """
+    Creates a grid of T-T (scatter) plots comparing true vs predicted maps.
+    Maps are unnormalized. A single global colorbar is used for pixel density.
+    """
+    maps_true = np.asarray(maps_true)
+    M_predicted = np.asarray(M_predicted)
+    Ncomp, Npix = maps_true.shape
+    
+    if comp_names is None:
+        comp_names = [f"Component {i}" for i in range(Ncomp)]
+        
+    # Determine grid size (up to 3 columns wide)
+    ncols = min(Ncomp, 3)
+    nrows = math.ceil(Ncomp / ncols)
+    
+    # sharex and sharey must be False since components have different physical scales
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.5 * ncols, 3.5 * nrows), 
+                             sharex=False, sharey=False)
+    
+    # We need some spacing so the tick labels don't overlap
+    fig.subplots_adjust(wspace=0.2, hspace=0.2)
+    
+    # Flatten axes array for easy iteration, handle case where Ncomp=1
+    if Ncomp == 1:
+        axes = [axes]
+    elif isinstance(axes, np.ndarray):
+        axes = axes.flatten()
+        
+    hexbins = [] # To store the plots so we can sync their color scales later
+    
+    for i in range(Ncomp):
+        ax = axes[i]
+        
+        # Filter out NaN or standard HEALPix UNSEEN values
+        x = maps_true[i]
+        y = M_predicted[i]
+        valid_mask = (x > -1e29) & (y > -1e29) & np.isfinite(x) & np.isfinite(y)
+        x_valid = x[valid_mask]
+        y_valid = y[valid_mask]
+        
+        # Plot the hexbin
+        hb = ax.hexbin(x_valid, y_valid, gridsize=100, cmap=cmap, 
+                       mincnt=1, bins='log')
+        hexbins.append(hb)
+        
+        # Calculate min/max for the 1:1 reference line
+        if len(x_valid) > 0:
+            min_val = min(np.min(x_valid), np.min(y_valid))
+            max_val = max(np.max(x_valid), np.max(y_valid))
+            # Plot 1:1 line (y = x)
+            ax.plot([min_val, max_val], [min_val, max_val], 'w--', lw=2, alpha=0.7)
+            
+            # --- NEW: Calculate Correlation ---
+            if len(x_valid) > 1:
+                # np.corrcoef returns a 2x2 matrix, we want the off-diagonal element
+                corr = np.corrcoef(x_valid, y_valid)[0, 1]
+                corr_text = f"r = {corr:.3f}"
+            else:
+                corr_text = "r = N/A"
+        else:
+            corr_text = "r = N/A"
+        
+        # Add labels conditionally
+        # y-labels only on the first column (i % ncols == 0)
+        if i % ncols == 0:
+            ax.set_ylabel("Predicted Map Value")
+            
+        # x-labels only on the bottom-most subplots 
+        # (either it's in the last row, or the spot directly below it is empty)
+        if (i + ncols) >= Ncomp:
+            ax.set_xlabel("True Map Value")
+            
+        # Title inside the plot (Top-Left)
+        ax.text(0.05, 0.95, f"{comp_names[i]}", transform=ax.transAxes, 
+                fontsize=11, fontweight='bold', color='black', 
+                verticalalignment='top', #bbox=dict(facecolor='black', alpha=0.5, edgecolor='none')
+                )
+        
+        # --- NEW: Add Correlation text to the plot (Bottom-Right) ---
+        ax.text(0.95, 0.05, corr_text, transform=ax.transAxes, 
+                fontsize=11, fontweight='bold', color='black', 
+                verticalalignment='bottom', horizontalalignment='right',
+                #bbox=dict(facecolor='black', alpha=0.5, edgecolor='none')
+                )
+        
+        ax.grid(True, linestyle=':', alpha=0.5)
+
+    # Hide any unused subplots in the grid
+    for j in range(Ncomp, len(axes)):
+        axes[j].set_visible(False)
+        
+    # --- GLOBAL COLORBAR LOGIC ---
+    # Safely extract all valid min and max color limits from the hexbins
+    vmins = [hb.get_clim()[0] for hb in hexbins if hb.get_clim()[0] is not None]
+    vmaxs = [hb.get_clim()[1] for hb in hexbins if hb.get_clim()[1] is not None]
+    
+    if vmins and vmaxs:
+        global_vmin = min(vmins)
+        global_vmax = max(vmaxs)
+        
+        # Prevent ValueError if min == max
+        if global_vmin >= global_vmax:
+            global_vmax = global_vmin + 1
+            
+        # Force all hexbins to use the exact same color scale
+        for hb in hexbins:
+            hb.set_clim(vmin=global_vmin, vmax=global_vmax)
+    
+    # Create one colorbar on the right. 
+    active_axes = axes[:Ncomp].tolist() if isinstance(axes, np.ndarray) else axes[:Ncomp]
+    cb = fig.colorbar(hexbins[0], ax=active_axes, pad=0.02, aspect=50)
+    cb.set_label(r'$N_{pix}$')
+        
+    plt.show()

@@ -39,6 +39,7 @@ def plot_eigenvectors(
     eigenvectors: np.ndarray,
     out_path: str = None,
     masks: np.ndarray = None,
+    title=None,
 ):
     fig, ax = plt.subplots(figsize=(8, 5))
     
@@ -75,8 +76,8 @@ def plot_eigenvectors(
             
     ax.set_xscale("log")
     ax.set_xlabel("Frequency [GHz]")
-    ax.set_ylabel("Eigenvector amplitude")
-    ax.set_title("PCA Eigenvectors vs Frequency")
+    ax.set_ylabel("Amplitude")
+    ax.set_title("PCA Eigenvectors vs Frequency" if title is None else title)
     ax.grid(alpha=0.3)
     ax.legend(ncol=2, fontsize=8)
     fig.tight_layout()
@@ -547,7 +548,7 @@ def plot_transformation_matrix(
         print(f"Figure saved to: {save_path}")
     return fig, ax
 
-def plot_comp_eigenvectors_me_basis(
+def plot_basis_comparison(
     freqs: np.ndarray,
     eigenvectors: np.ndarray,
     me_basis: np.ndarray,
@@ -580,4 +581,77 @@ def plot_comp_eigenvectors_me_basis(
     if save_path is not None:
         plt.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"Figure saved to: {save_path}")
+    return fig, axes
+
+def plot_map_prediction_residuals(
+    maps_true, 
+    maps_pred, 
+    labels_true=None, 
+    labels_pred=None, 
+    cmap="coolwarm", 
+    norm="hist", 
+    figsize_per_comp=(15, 4),
+    save_path=None
+):
+    """
+    Plots a side-by-side comparison of true maps, predicted maps, and their residuals.
+    
+    Parameters:
+    -----------
+    maps_true : list or array of shape (N_comp, N_pix)
+        The original data/PCA maps.
+    maps_pred : list or array of shape (N_comp, N_pix)
+        The predicted models/maps.
+    labels_true : list of str, optional
+        Titles for the true maps.
+    labels_pred : list of str, optional
+        Titles for the predicted maps.
+    cmap : str, default "coolwarm"
+        Colormap for healpy.
+    norm : str, default "hist"
+        Normalization for healpy (e.g., 'hist', 'minmax').
+    figsize_per_comp : tuple, default (15, 4)
+        Figure size width and height per row (component).
+    save_path : str or Path, optional
+        If provided, saves the figure to this path.
+        
+    Returns:
+    --------
+    fig, axes : matplotlib figure and axes objects.
+    """
+    n_comp = len(maps_pred)
+    
+    if labels_true is None:
+        labels_true = [f"True Comp {i+1}" for i in range(n_comp)]
+    if labels_pred is None:
+        labels_pred = [f"Predicted Comp {i+1}" for i in range(n_comp)]
+        
+    fig, axes = plt.subplots(n_comp, 3, figsize=(figsize_per_comp[0], figsize_per_comp[1] * n_comp))
+    
+    # Ensure axes is 2D even if there is only 1 component
+    if n_comp == 1:
+        axes = np.expand_dims(axes, axis=0)
+        
+    for idx in range(n_comp):
+        m_true = maps_true[idx]
+        m_pred = maps_pred[idx]
+        residual = m_true - m_pred
+        
+        # 1. True Map
+        plt.axes(axes[idx, 0])
+        hp.mollview(m_true, title=labels_true[idx], hold=True, norm=norm, cmap=cmap, cbar=True)
+        
+        # 2. Predicted Map
+        plt.axes(axes[idx, 1])
+        hp.mollview(m_pred, title=labels_pred[idx], hold=True, norm=norm, cmap=cmap, cbar=True)
+        
+        # 3. Residual
+        plt.axes(axes[idx, 2])
+        hp.mollview(residual, title=r"$\Delta$ (True - Pred)", hold=True, norm=norm, cmap=cmap, cbar=True)
+        
+    # plt.tight_layout() doesn't always play nice with healpy mollview, 
+    # but bounding box tight in savefig works well.
+    if save_path:
+        plt.savefig(save_path, bbox_inches='tight')
+        
     return fig, axes

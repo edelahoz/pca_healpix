@@ -1,0 +1,441 @@
+import os
+import math
+import urllib.request
+import numpy as np
+import scipy.constants as cte
+from scipy.interpolate import interp1d
+
+# =====================================================================
+# Helper Functions for Physical SEDs
+# =====================================================================
+
+def planck_f(nu, T):
+    """Computes the Planck function."""
+    x = cte.h * (nu * 1e9) / (cte.k * T)
+    return 2 * cte.h * (nu * 1e9) ** 3 / (cte.c ** 2 * np.expm1(x))
+
+def mbb(nu, nu0, beta_d, T):
+    """Computes the Modified Black Body (MBB) SED."""
+    return (nu / nu0) ** beta_d * planck_f(nu, T) / planck_f(nu0, T)
+
+
+# --- AME Specific Helpers ---
+_SPDUST_INTERP = None
+
+def _get_spdust_interpolator():
+    """Lazily downloads and loads the SpDust template."""
+    global _SPDUST_INTERP
+    if _SPDUST_INTERP is None:
+        filename = "emissivity.txt"
+        url = "https://portal.nersc.gov/project/cmb/pysm-data/pysm_2/emissivity.txt"
+        if not os.path.exists(filename):
+            print(f"Downloading {filename} from NERSC...")
+            urllib.request.urlretrieve(url, filename)
+        
+        freq_temp, emiss_temp = np.loadtxt(filename, unpack=True)
+        _SPDUST_INTERP = interp1d(
+            np.log(freq_temp), 
+            np.log(emiss_temp), 
+            bounds_error=False, 
+            fill_value=-np.inf
+        )
+    return _SPDUST_INTERP
+
+def evaluate_spdust_template(nu):
+    """Evaluates the underlying SpDust template at given frequency/frequencies."""
+    interp = _get_spdust_interpolator()
+    log_emiss = interp(np.log(nu))
+    return np.exp(log_emiss)
+
+def get_spdust_sed(freqs, nu_peak, nu_ref, nu_peak_ref=30.0, uds_conv=1.0):
+    """Core function to calculate the AME SpDust SED matching PySM3's implementation."""
+    freqs = np.asarray(freqs)
+    nu_eval = freqs * (nu_peak_ref / nu_peak)
+    nu_ref_eval = nu_ref * (nu_peak_ref / nu_peak)
+    
+    emiss = evaluate_spdust_template(nu_eval)
+    emiss_ref = evaluate_spdust_template(nu_ref_eval)
+    
+    sed = (emiss / emiss_ref) * (nu_ref / freqs)**2
+    return sed * uds_conv
+
+# --- Free-free Specific Helpers ---
+def get_freefree_sed(freqs, T_e, uds_conv=1.0):
+    """
+    Computes the physical Free-Free SED for an Emission Measure (EM) of 1 pc cm^-6.
+    Uses the Draine 2011 Gaunt factor approximation.
+    
+    freqs: in GHz
+    T_e: electron temperature in K
+    """
+    freqs = np.asarray(freqs)
+    
+    # 1. Draine 2011 Free-Free gaunt factor (g_ff)
+    term = 5.960 - (np.sqrt(3) / np.pi) * np.log(freqs * (T_e / 10000.0)**-1.5)
+    g_ff = np.log(np.exp(term) + np.e)
+    
+    # 2. Optical depth (tau) for EM = 1 pc cm^-6
+    tau = 0.03014 * (T_e ** -1.5) * (freqs ** -2) * g_ff
+    
+    # 3. Physical intensity: I_nu = B_nu(T_e) * tau
+    # planck_f returns SI intensity; multiplying by tau gives the free-free intensity
+    return planck_f(freqs, T_e) * tau * uds_conv
+
+
+# =====================================================================
+# Base Class
+# =====================================================================
+
+class MomentExpansionSED:
+    """
+    Base class for a physical SED and its Taylor/Moment expansion derivatives.
+    """
+    def __init__(self, name, uds_conv=1):
+        self.name = name
+        self.uds_conv = uds_conv
+
+    def _check_max_order(self, n_dev):
+        assert n_dev <= self.N_DEV_MAX, f"Moments above order {self.N_DEV_MAX} not available for {self.name}"
+
+
+    def _compute_terms(self, freqs, **kwargs):
+        """Returns a dict: {term_key: (array, label)}"""
+        raise NotImplementedError("Subclasses must implement `_compute_terms`.")
+
+    def _compute_coefficient_maps(self, **kwargs):
+        """Returns a dict: {term_key: map_array}"""
+        raise NotImplementedError("Subclasses must implement `_compute_coefficient_maps`.")
+
+    def get_expansion(self, freqs, terms=None, **kwargs):
+        """
+        Retrieves the requested SED expansion arrays and labels as dictionaries.
+        
+        Returns:
+            components_dict (dict): {term_key: sed_array}
+            labels_dict (dict): {term_key: label_string}
+        """
+        freqs = np.asarray(freqs)
+        n_dev = max((len(s) for s in terms if s != "0"), default=0) 
+        self._check_max_order(n_dev)
+        term_dict = self._compute_terms(freqs, n_dev=n_dev, **kwargs)
+        
+        if terms is None:
+            terms = list(term_dict.keys())
+            
+        components = {}
+        labels = {}
+        
+        for t in terms:
+            if t not in term_dict:
+                valid_keys = list(term_dict.keys())
+                raise ValueError(f"Term '{t}' not recognized for {self.name}. Valid terms: {valid_keys}")
+            
+            components[t] = term_dict[t][0]
+            labels[t] = term_dict[t][1]
+            
+        return components, labels
+
+    def get_coefficient_maps(self, terms, **kwargs):
+        """
+        Retrieves the physical map combinations for the requested terms as a dictionary.
+        
+        Returns:
+            maps_dict (dict): {term_key: map_array}
+        """
+        n_dev = max((len(s) for s in terms if s != "0"), default=0) 
+        self._check_max_order(n_dev)
+        map_dict = self._compute_coefficient_maps(n_dev=n_dev, **kwargs)
+        
+        if terms is None:
+            terms = list(map_dict.keys())
+            
+        maps = {}
+        for t in terms:
+            if t not in map_dict:
+                valid_keys = list(map_dict.keys())
+                raise ValueError(f"Term '{t}' not recognized for {self.name} maps. Valid terms: {valid_keys}")
+            maps[t] = map_dict[t]
+            
+        return maps
+
+
+# =====================================================================
+# Physical Models
+# =====================================================================
+
+class MBB(MomentExpansionSED):
+    """Modified Black Body Dust Model and its moment expansions."""
+    N_DEV_MAX = 3
+    
+    def __init__(self, name='dust', A_map=None, beta_map=None, T_map=None, nu0=None, uds_conv=1):
+        super().__init__(name, uds_conv=uds_conv)
+        assert A_map is not None, "A_map is required"
+        assert beta_map is not None, "beta_d_map is required"
+        assert T_map is not None, "T_d_map is required"
+        assert nu0 is not None, "nu_d is required"
+
+        self.A_map = A_map 
+        self.beta_map = beta_map
+        self.beta = np.mean(beta_map)
+        self.T_map = T_map
+        self.T = np.mean(T_map)
+        self.nu0 = nu0
+
+
+    def _compute_terms(self, freqs, n_dev=2):
+        S_0 = mbb(freqs, self.nu0, self.beta, self.T) * self.uds_conv
+
+        terms = {'0': (S_0, rf"$S_d$")}
+
+        if n_dev >= 1:
+            x = cte.h * freqs * 1e9 / (cte.k * self.T)
+            x0 = cte.h * self.nu0 * 1e9 / (cte.k * self.T)
+
+            f_x  = x * np.exp(x) / np.expm1(x)
+            f_x0 = x0 * np.exp(x0) / np.expm1(x0)
+
+            S_b = np.log(freqs / self.nu0) * S_0
+            S_T = S_0 / self.T * (f_x - f_x0)
+            
+            terms['b'] = (S_b, rf"$S_{{{self.name[0]},\beta}}$")
+            terms['T'] = (S_T, rf"$S_{{{self.name[0]},T}}$")
+
+        if n_dev >= 2:
+            g_x  = f_x * (1 - (x / np.expm1(x)))
+            g_x0 = f_x0 * (1 - (x0 / np.expm1(x0)))
+
+            S_bb = np.log(freqs / self.nu0) ** 2 * S_0
+            S_bT = np.log(freqs / self.nu0) * S_T
+            S_TT = S_T / self.T * (f_x - f_x0) - (S_T / self.T) - (S_0 / self.T ** 2) * (g_x - g_x0)
+            
+            terms['bb'] = (S_bb, rf"$S_{{{self.name[0]},\beta^2}}$")
+            terms['bT'] = (S_bT, rf"$S_{{{self.name[0]},\beta T}}$")
+            terms['TT'] = (S_TT, rf"$S_{{{self.name[0]},T^2}}$")
+            
+        if n_dev >= 3:
+            h_x  = x * g_x * (1 - x / np.expm1(x)) 
+            h_x0 = x0 * g_x0 * (1 - x0 / np.expm1(x0))
+            j_x = x * f_x / np.expm1(x) * (1 + f_x) 
+            j_x0 = x0 * f_x0 / np.expm1(x0) * (1 + f_x0)
+
+            S_bbb = np.log(freqs / self.nu0) ** 3 * S_0
+            S_bbT = np.log(freqs / self.nu0) ** 2 * S_T
+            S_bTT = np.log(freqs / self.nu0) * S_TT
+            
+            terms['bbb'] = (S_bbb, rf"$S_{{{self.name[0]},\beta^3}}$")
+            terms['bbT'] = (S_bbT, rf"$S_{{{self.name[0]},\beta^2 T}}$")
+            terms['bTT'] = (S_bTT, rf"$S_{{{self.name[0]},\beta T^2}}$")
+            raise NotImplementedError("Missing TTT derivative")
+
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=1):
+        d_b = self.beta_map - self.beta
+        d_T = self.T_map - self.T
+
+        coeff = {'0': self.A_map,}
+        for n in range(1, n_dev + 1):
+            coeff[n * 'b'] = self.A_map * d_b ** n / math.factorial(n)
+
+        if n_dev >= 1:
+            coeff['T'] = self.A_map * d_T
+        if n_dev >= 2:
+            coeff['TT'] = self.A_map * d_T ** 2 / 2.0
+            coeff['bT'] = self.A_map * d_b * d_T
+        if n_dev >= 3:
+            coeff['bbT'] = self.A_map * (d_b**2 * d_T) / 2.0
+            coeff['bTT'] = self.A_map * d_b * (d_T**2) / 2.0
+            coeff['TTT'] = self.A_map * (d_T**3) / 6.0
+        
+        return coeff
+
+
+class PowLaw(MomentExpansionSED):
+    """Power Law Model and its moment expansions."""
+    N_DEV_MAX = np.inf
+
+    def __init__(self, name='synch', A_map=None, beta_map=None, nu0=None, uds_conv=1):
+        super().__init__(name, uds_conv=uds_conv)
+        assert A_map is not None, "A_map is required"
+        assert beta_map is not None, "beta_map is required"
+        assert nu0 is not None, "nu0 is required"
+        
+        self.A_map = A_map 
+        self.beta_map = beta_map
+        self.beta = np.mean(beta_map)
+        self.nu0 = nu0
+
+    def _compute_terms(self, freqs, n_dev=2):
+        S_0 = (freqs / self.nu0) ** self.beta * self.uds_conv
+        terms = {'0': (S_0, rf"$S_{self.name[0]}$")}
+        
+        for n in range(1, n_dev + 1):
+            terms[n * 'b'] = ((np.log(freqs / self.nu0) ** n) * S_0, rf"$S_{{{self.name[0]},\beta^{n}}}$" if n > 1 else rf"$S_{{{self.name[0]},\beta}}$")
+
+            
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=1):
+        d_b = self.beta_map - self.beta
+
+        coeff = {'0': self.A_map,}
+        for n in range(1, n_dev + 1):
+            coeff[n * 'b'] = self.A_map * d_b ** n / math.factorial(n)
+
+        return coeff
+    
+class CMBAnisotropies(MomentExpansionSED):
+    """Blackbody Model and its moment expansions."""
+    N_DEV_MAX = 3
+    
+    def __init__(self, name='cmb', T_map=None, T_CMB=2.7255, uds_conv=1):
+        super().__init__(name, uds_conv=uds_conv)
+        assert T_map is not None, "T anistropies map is required"
+        
+        self.T_map = T_map
+        self.T_CMB = T_CMB
+
+    def _compute_terms(self, freqs, n_dev=2):
+        S_0 = planck_f(freqs, self.T_CMB) * self.uds_conv
+        terms = {}
+
+        if n_dev >= 1:
+            x = cte.h * freqs * 1e9 / (cte.k * self.T_CMB)
+            f_x = x * np.exp(x) / np.expm1(x)
+            
+            # First derivative w.r.t T (Standard CMB Anisotropy SED)
+            S_T = (S_0 / self.T_CMB) * f_x
+            terms['T'] = (S_T, rf"$S_{{{self.name[0]},T}}$")
+
+        if n_dev >= 2:
+            g_x = f_x * (1 - (x / np.expm1(x)))
+            
+            # Second derivative w.r.t T
+            S_TT = (S_T / self.T_CMB) * f_x - (S_T / self.T_CMB) - (S_0 / self.T_CMB**2) * g_x
+            terms['TT'] = (S_TT, rf"$S_{{{self.name[0]},T^2}}$")
+            
+        if n_dev >= 3:
+            h_x = x * g_x * (1 - x / np.expm1(x))
+            
+            # Third derivative w.r.t T
+            S_TTT = (S_TT / self.T_CMB) * f_x - (2 * S_TT / self.T_CMB) - (S_T / self.T_CMB**2) * g_x \
+                    + (S_T / self.T_CMB**2) * f_x - (S_T / self.T_CMB**2) * g_x - (S_0 / self.T_CMB**3) * h_x
+            terms['TTT'] = (S_TTT, rf"$S_{{{self.name[0]},T^3}}$")
+
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=1):
+        d_T = self.T_map 
+
+        coeff = {}
+        if n_dev >= 1:
+            coeff['T'] = d_T
+        if n_dev >= 2:
+            coeff['TT'] = (d_T ** 2) / 2.0
+        if n_dev >= 3:
+            coeff['TTT'] = (d_T ** 3) / 6.0
+        
+        return coeff
+
+
+class AMESpDust(MomentExpansionSED):
+    """AME SpDust Model matching PySM3's a1 component."""
+    N_DEV_MAX = 1
+
+    def __init__(self, name="ame", uds_conv=1, A_map=None, nu_peak_map=None, nu_ref=None, nu_peak_ref=None):
+        super().__init__(name, uds_conv=uds_conv)
+
+        assert A_map is not None, "A_map is required"
+        assert nu_peak_map is not None, "nu_peak_map is required"
+        assert nu_ref is not None, "nu_ref is required"
+        assert nu_peak_ref is not None, "nu_peak_ref is required"
+        self.A_map = A_map
+        self.nu_peak_map = nu_peak_map
+        self.nu_peak = np.mean(self.nu_peak_map)
+
+        self.nu_ref = nu_ref
+        self.nu_peak_ref = nu_peak_ref
+
+
+    def _compute_terms(self, freqs, n_dev=1, delta_nu=0.1):
+        S_0 = get_spdust_sed(
+            freqs, 
+            nu_peak=self.nu_peak, 
+            nu_ref=self.nu_ref, 
+            nu_peak_ref=self.nu_peak_ref, 
+            uds_conv=self.uds_conv
+        )
+        terms = {'0': (S_0, rf"$S_{self.name[0]}$")}
+        
+        if n_dev >= 1:
+            comp_plus = get_spdust_sed(
+                freqs, 
+                nu_peak=self.nu_peak + delta_nu, 
+                nu_ref=self.nu_ref, 
+                nu_peak_ref=self.nu_peak, 
+                uds_conv=self.uds_conv
+            )
+            comp_minus = get_spdust_sed(
+                freqs, 
+                nu_peak=self.nu_peak - delta_nu, 
+                nu_ref=self.nu_ref, 
+                nu_peak_ref=self.nu_peak, 
+                uds_conv=self.uds_conv
+            )
+            S_p = (comp_plus - comp_minus) / (2 * delta_nu)
+            terms['p'] = (S_p, rf"$S_{{{self.name[0]},\\nu}}$")
+            
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=1):
+        d_p = self.nu_peak_map - self.nu_peak
+
+        coeff = {'0': self.A_map}
+        if n_dev >= 1:
+            coeff['p'] =  self.A_map * d_p,
+        return coeff
+    
+class FreeFree(MomentExpansionSED):
+    """
+    Free-Free Model and its moment expansions w.r.t Electron Temperature (T_e).
+    """
+    N_DEV_MAX = 2
+
+    def __init__(self, name='freefree', EM=None, Te_map=None, uds_conv=1):
+        super().__init__(name, uds_conv=uds_conv)
+        assert EM is not None, "EM (Emission Measure) is required for Free-Free"
+        assert Te_map is not None, "Te_map is required for Free-Free"
+        
+        self.EM = EM # pc cm^-6
+        self.Te_map = Te_map
+        self.Te = np.mean(Te_map)
+
+        print("FreeFree class has not been debugged yet")
+
+    def _compute_terms(self, freqs, n_dev=1, delta_Te=100.0):
+        S_0 = get_freefree_sed(freqs, self.Te, uds_conv=self.uds_conv)
+        terms = {'0': (S_0, rf"$S_{{{self.name[0]}}}$")}
+        
+        if n_dev >= 1:
+            S_plus = get_freefree_sed(freqs, self.Te + delta_Te, uds_conv=self.uds_conv)
+            S_minus = get_freefree_sed(freqs, self.Te - delta_Te, uds_conv=self.uds_conv)
+            
+            S_T = (S_plus - S_minus) / (2 * delta_Te)
+            terms['T'] = (S_T, rf"$S_{{{self.name[0]},T_e}}$")
+            
+        if n_dev >= 2:
+            S_TT = (S_plus - 2*S_0 + S_minus) / (delta_Te**2)
+            terms['TT'] = (S_TT, rf"$S_{{{self.name[0]},T_e^2}}$")
+            
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=1):
+        d_Te = self.Te_map - self.Te
+
+        coeff = {'0': self.EM}
+        if n_dev >= 1:
+            coeff['T'] = self.EM * d_Te
+        if n_dev >= 2:
+            coeff['TT'] = self.EM * (d_Te ** 2) / 2.0
+            
+        return coeff

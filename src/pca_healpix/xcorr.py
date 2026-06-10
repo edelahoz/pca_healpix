@@ -28,10 +28,13 @@ class ForegroundTemplate:
     component_type: str  # 'synchrotron', 'dust', 'freefree', 'ame', 'cib', 'cmb'
     source: str  # 'pysm3', 'planck_commander', etc.
     metadata: dict = None
+    mask: Optional[np.ndarray] = None
     
     def __post_init__(self):
         if self.metadata is None:
             self.metadata = {}
+        if self.mask is not None:
+            assert hp.get_nside(self.mask) == hp.get_nside(self.map_data), "The resolution of the mask does not match the map_data's nside."
 
 
 @dataclass
@@ -361,7 +364,9 @@ class ForegroundTemplateGenerator:
         field: int = 0,
         fwhm_in_deg: float = 0, 
         fwhm_out_deg: float = 0,
-        pixwin: bool = True
+        pixwin: bool = True,
+        mask: Optional[np.ndarray] = None,
+        mask_threshold=0.9,
     ) -> ForegroundTemplate:
         """
         Read a custom HEALPix map.
@@ -387,14 +392,28 @@ class ForegroundTemplateGenerator:
         """
         filepath = Path(filepath)
         
-        map_data = hp.read_map(str(filepath), field=field, verbose=False)
+        map_data = hp.read_map(str(filepath), field=field,)
         nside = hp.npix2nside(len(map_data))
+        map_data[np.argwhere(np.isnan(map_data))[:,0]] = hp.UNSEEN
+        if mask is not None:
+            map_data[mask == 0] = hp.UNSEEN
         
+        down_mask = mask
         if nside != self.nside:
             polarization = not (map_data.ndim == 1)
+            
             map_data = self._downgrade_maps(
                 map_data, self.nside, fwhm_in_deg, fwhm_out_deg, 
                 polarization, pixwin=pixwin)
+            
+            if mask is not None:
+                mask = self._downgrade_maps(
+                    mask, self.nside, fwhm_in_deg, fwhm_out_deg, 
+                    polarization=False, pixwin=pixwin)
+                down_mask = np.ones(mask.shape, dtype=int)
+                down_mask[mask >= mask_threshold] = 1
+                down_mask[mask < mask_threshold] = 0
+
         
         if name is None:
             name = f"{component_type}_{filepath.stem}"
@@ -407,7 +426,8 @@ class ForegroundTemplateGenerator:
             nside=self.nside,
             component_type=component_type,
             source="custom",
-            metadata={'filepath': str(filepath), 'field': field}
+            metadata={'filepath': str(filepath), 'field': field},
+            mask=down_mask,
         )
         
         self.templates[template.name] = template
@@ -445,6 +465,8 @@ class PCAForegroundCrossCorrelation:
             # Check for UNSEEN values in M matrix (across all PCA components)
             unseen_in_M = np.any(np.isclose(pca_result.M, hp.UNSEEN), axis=1)
             mask &= ~unseen_in_M
+
+
 
         self.mask = mask
         
@@ -502,8 +524,12 @@ class PCAForegroundCrossCorrelation:
             template_map = template.map_data
         
         # Apply mask
-        pca_masked = pca_map[self.mask]
-        template_masked = template_map[self.mask]
+        mask = self.mask.copy()
+        if template.mask is not None:
+            mask = mask * template.mask 
+        
+        pca_masked = pca_map[mask == 1]
+        template_masked = template_map[mask == 1]
         
         # Remove mean
         pca_masked = pca_masked - np.mean(pca_masked)

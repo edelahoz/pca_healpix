@@ -288,11 +288,11 @@ class CMBAnisotropies(MomentExpansionSED):
     """Blackbody Model and its moment expansions."""
     N_DEV_MAX = 3
     
-    def __init__(self, name='cmb', T_map=None, T_CMB=2.7255, uds_conv=1):
+    def __init__(self, name='cmb', T_map_K=None, T_CMB=2.7255, uds_conv=1):
         super().__init__(name, uds_conv=uds_conv)
-        assert T_map is not None, "T anistropies map is required"
+        assert T_map_K is not None, "T anistropies map is required"
         
-        self.T_map = T_map
+        self.T_map_Kelvin = T_map_K
         self.T_CMB = T_CMB
 
     def _compute_terms(self, freqs, n_dev=2):
@@ -325,18 +325,18 @@ class CMBAnisotropies(MomentExpansionSED):
         return terms
 
     def _compute_coefficient_maps(self, n_dev=1):
-        d_T = self.T_map 
+        # Convert map to base SI units (Kelvins) so powers scale correctly
+        delta_T_kelvin = self.T_map_Kelvin
 
         coeff = {}
         if n_dev >= 1:
-            coeff['T'] = d_T
+            coeff['T'] = delta_T_kelvin
         if n_dev >= 2:
-            coeff['TT'] = (d_T ** 2) / 2.0
+            coeff['TT'] = (delta_T_kelvin ** 2) / 2.0
         if n_dev >= 3:
-            coeff['TTT'] = (d_T ** 3) / 6.0
+            coeff['TTT'] = (delta_T_kelvin ** 3) / 6.0
         
         return coeff
-
 
 class AMESpDust(MomentExpansionSED):
     """AME SpDust Model matching PySM3's a1 component."""

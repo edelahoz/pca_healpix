@@ -6,6 +6,12 @@ import numpy as np
 import math
 
 from typing import Optional, List
+from numpy.typing import NDArray
+from pathlib import Path
+
+def _ensure_path_exists(out_path):
+    output_file_path = Path(out_path)
+    output_file_path.parent.mkdir(parents=True, exist_ok=True)
 
 def plot_eigenvalues(
         eigenvalues: np.ndarray, 
@@ -31,6 +37,7 @@ def plot_eigenvalues(
     ax.grid(alpha=0.3)
     fig.tight_layout()
     if out_path is not None:
+        _ensure_path_exists(out_path)
         fig.savefig(out_path, dpi=160)
     return fig, ax
 
@@ -84,6 +91,7 @@ def plot_eigenvectors(
     fig.tight_layout()
     
     if out_path is not None:
+        _ensure_path_exists(out_path)
         fig.savefig(out_path, dpi=160)
         
     return fig, ax
@@ -202,7 +210,8 @@ def plot_m_components_healpy(
     
     # Save if path provided
     if save_path is not None:
-        plt.savefig(save_path, dpi=dpi, bbox_inches='tight')
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, dpi=dpi, bbox_inches='tight')
         print(f"Figure saved to: {save_path}")
     
     return fig
@@ -344,11 +353,12 @@ def plot_freq_maps(
         if add_graticule:
             hp.graticule(verbose=False)
     
-    plt.tight_layout()
+    fig.tight_layout()
     
     # Save if path provided
     if save_path is not None:
-        plt.savefig(save_path, dpi=dpi, bbox_inches='tight')
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, dpi=dpi, bbox_inches='tight')
         print(f"Figure saved to: {save_path}")
     
     return fig
@@ -416,10 +426,11 @@ def plot_residuals_statistics(
     axes[2].set_xlabel('Frequency [GHz]', fontsize=12)
     axes[2].grid(True, alpha=0.3)
     
-    plt.tight_layout()
+    fig.tight_layout()
     
     if save_path is not None:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"Statistics figure saved to: {save_path}")
     
     return fig
@@ -501,10 +512,11 @@ def plot_residuals_comparison(
         )
         hp.graticule(verbose=False)
     
-    plt.tight_layout()
+    fig.tight_layout()
     
     if save_path is not None:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"Comparison figure saved to: {save_path}")
     
     return fig
@@ -543,9 +555,10 @@ def plot_transformation_matrix(
             ax.text(j, i, f"{val:.2f}",
                     ha="center", va="center", color=text_color, fontsize=12, weight='bold')
 
-    plt.tight_layout()
+    fig.tight_layout()
     if save_path is not None:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"Figure saved to: {save_path}")
     return fig, ax
 
@@ -580,7 +593,8 @@ def plot_basis_comparison(
         ax_flat[j].set_axis_off()
 
     if save_path is not None:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"Figure saved to: {save_path}")
     return fig, axes
 
@@ -653,11 +667,12 @@ def plot_map_prediction_residuals(
     # plt.tight_layout() doesn't always play nice with healpy mollview, 
     # but bounding box tight in savefig works well.
     if save_path:
-        plt.savefig(save_path, bbox_inches='tight')
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, bbox_inches='tight')
         
     return fig, axes
 
-def plot_ttplot_pca_predicted(maps_true, M_predicted, comp_names=None, cmap='plasma'):
+def plot_ttplot_pca_predicted(maps_true, M_predicted, comp_names=None, cmap='plasma', save_path=None):
     """
     Creates a grid of T-T (scatter) plots comparing true vs predicted maps.
     Maps are unnormalized. A single global colorbar is used for pixel density.
@@ -771,4 +786,77 @@ def plot_ttplot_pca_predicted(maps_true, M_predicted, comp_names=None, cmap='pla
     cb = fig.colorbar(hexbins[0], ax=active_axes, pad=0.02, aspect=50)
     cb.set_label(r'$N_{pix}$')
         
-    plt.show()
+    if save_path:
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, bbox_inches='tight')
+    return fig
+
+
+def plot_fractional_variance_matrix(
+    T: NDArray[float], X:NDArray[float],
+    pca_labels: List[str],
+    sed_labels: List[str],
+    save_path: Optional[str] = None,
+) -> plt.Figure:
+    """
+    Plots the fractional variance matrix with values annotated in each cell.
+    
+    Parameters:
+        fractional_variance (np.ndarray): The variance matrix (N_pca, N_components).
+        pca_labels (List[str]): Labels for the Y-axis (PCA modes).
+        sed_labels (List[str]): Labels for the X-axis (Physical components).
+        save_path (str, optional): Path to save the output figure.
+    """
+    component_rms = np.std(X, axis=-1)
+    scaled_T = T * component_rms[np.newaxis, :]
+
+    variance_contribution = scaled_T ** 2
+    total_variance_per_mode = np.sum(variance_contribution, axis=1, keepdims=True)
+    fractional_variance = variance_contribution / total_variance_per_mode
+
+
+    n_comp = np.min([len(sed_labels), len(pca_labels)])
+    # Create figure
+    fig, ax = plt.subplots(figsize=(10, 8))
+    
+    # Use 'viridis' or 'Blues' for a 0 to 1 scale. vmin=0, vmax=1 ensures standard scaling.
+    cax = ax.matshow(fractional_variance, cmap='Reds', vmin=0, vmax=1)
+
+    # Setup colorbar
+    cbar = fig.colorbar(cax, fraction=0.046, pad=0.04)
+    cbar.set_label('Fraction of Variance', rotation=270, labelpad=15)
+
+    # Set ticks and labels
+    ax.set_xticks(np.arange(n_comp))
+    ax.set_yticks(np.arange(n_comp))
+    ax.set_xticklabels(sed_labels[:n_comp], rotation=45, ha='left')
+    ax.set_yticklabels(pca_labels[:n_comp])
+
+    ax.set_ylabel('PCA Modes (Eigenvectors)', fontsize=12, labelpad=10)
+    ax.set_xlabel('Physical Components (Moments Expansion)', fontsize=12, labelpad=10)
+    ax.xaxis.set_label_position('top')
+    
+    ax.set_title('Fractional Variance Contribution per PCA Mode', fontsize=14, pad=20)
+
+    # Loop over data dimensions and create text annotations.
+    for i in range(fractional_variance.shape[0]):
+        for j in range(fractional_variance.shape[1]):
+            val = fractional_variance[i, j]
+            
+            # Change text color based on background darkness for readability
+            # For 'viridis', values in the middle (0.4-0.8) might need black text, 
+            # while extremes (0.0 or 1.0) need white/black.
+            text_color = "black" if val < 0.5 else "white"
+            
+            # Format to 2 decimal places (e.g., 0.95)
+            ax.text(j, i, f"{val:.1e}",
+                    ha="center", va="center", color=text_color, fontsize=11, weight='bold')
+
+    fig.tight_layout()
+    
+    if save_path is not None:
+        _ensure_path_exists(save_path)
+        fig.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Figure saved to: {save_path}")
+        
+    return fig, ax

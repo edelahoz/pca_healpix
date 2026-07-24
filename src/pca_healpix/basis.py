@@ -39,12 +39,17 @@ def predict_pca_components(A, X, S, sigma=1.0, return_transform=False):
         sigma (float/array): Map weights or noise standard deviation.
         return_transform (bool): If True, returns the transformation tensor T.
     """
-    # Use your exact logic from me_noise_uniform.py here
-    is_1d = np.isscalar(sigma) or (isinstance(sigma, np.ndarray) and sigma.ndim == 1)
+    if np.isscalar(sigma):
+        sigma = np.full(A.shape[0], sigma)
+        
+    is_1d = isinstance(sigma, np.ndarray) and sigma.ndim == 1
     
     if not return_transform:
         D_phys = A @ X
-        D_norm = D_phys / sigma
+        if is_1d:
+            D_norm = D_phys / sigma[:,np.newaxis]
+        else:
+            D_norm = D_phys / sigma
         M_pca = S @ D_norm
         return M_pca
     else:
@@ -113,7 +118,7 @@ def generate_me_basis(
     if cmb_terms:
         cmb = CMBAnisotropies(
             name='c',
-            T_map=cmb_map,
+            T_map_K=cmb_map,
             uds_conv=uds_conv_cmb,
         )
 

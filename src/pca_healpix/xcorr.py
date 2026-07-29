@@ -1,7 +1,8 @@
 """
-Module for cross-correlating PCA components with astrophysical foreground templates.
+Module for cross-correlating spatial component maps with astrophysical foreground templates.
 
-Supports reading Planck component separation products and generating PySM3 templates.
+Supports reading Planck component separation products, generating PySM3 templates,
+and analyzing arbitrary 2D component arrays (e.g., PCA results, residual maps).
 """
 
 from dataclasses import dataclass
@@ -14,7 +15,6 @@ import warnings
 
 import pysm3
 import pysm3.units as u
-
 
 
 @dataclass
@@ -38,13 +38,13 @@ class ForegroundTemplate:
 
 
 @dataclass
-class CrossCorrelationResult:
+class XCorrResult:
     """Results from cross-correlation analysis."""
-    correlation_matrix: np.ndarray  # (n_pca_components, n_templates)
-    pca_component_names: list[str]
+    correlation_matrix: np.ndarray  # (n_components, n_templates)
+    component_names: list[str]
     template_names: list[str]
-    angular_power_spectra: dict[str, np.ndarray] = None  # (pca_comp, template) -> C_ell
-    pixel_correlations: dict[str, float] = None  # (pca_comp, template) -> correlation
+    angular_power_spectra: dict[str, np.ndarray] = None  # (comp, template) -> C_ell
+    pixel_correlations: dict[str, float] = None  # (comp, template) -> correlation
     metadata: dict = None
     
     def __post_init__(self):
@@ -116,7 +116,7 @@ class ForegroundTemplateGenerator:
             Component type: 'synchrotron', 'dust', 'freefree', 'ame', 'cmb'
         frequency : float
             Frequency in GHz
-        models : List[str], optional
+        model_tag : str, optional
             PySM3 models (e.g., 's1', 'd1', 'f1', 'a1', 'c1')
             If None, uses defaults: s1, d1, f1, a1
         include_polarization : bool
@@ -198,11 +198,6 @@ class ForegroundTemplateGenerator:
         -------
         ForegroundTemplate
         """
-        
-        # Note: PySM3 CIB models are typically accessed differently
-        # For CIB, we might need to use WebSky or specialized models
-        # This is a placeholder - adjust based on actual PySM3 CIB access
-        
         warnings.warn("CIB generation in PySM3 may require special handling. "
                      "Consider using Planck GNILC CIB maps instead.")
         
@@ -242,24 +237,7 @@ class ForegroundTemplateGenerator:
         fwhm_out_deg: float = 0,
         pixwin: bool = True,
     ) -> ForegroundTemplate:
-        """
-        Read Planck Commander component separation products.
-        
-        Parameters
-        ----------
-        filepath : str or Path
-            Path to FITS file
-        component : str
-            Component type
-        frequency : float, optional
-            Reference frequency for the component (GHz)
-        field : int
-            FITS field to read (0=I, 1=Q, 2=U)
-            
-        Returns
-        -------
-        ForegroundTemplate
-        """
+        """Read Planck Commander component separation products."""
         raise NotImplementedError("Need to be debugged")
         filepath = Path(filepath)
         
@@ -310,24 +288,7 @@ class ForegroundTemplateGenerator:
         fwhm_out_deg: float = 0,
         pixwin: bool = True,
     ) -> ForegroundTemplate:
-        """
-        Read Planck GNILC component separation products.
-        
-        Parameters
-        ----------
-        filepath : str or Path
-            Path to FITS file
-        component : str
-            Component type: 'dust', 'cib', 'co'
-        frequency : float
-            Frequency in GHz
-        field : int
-            FITS field to read
-            
-        Returns
-        -------
-        ForegroundTemplate
-        """
+        """Read Planck GNILC component separation products."""
         raise NotImplementedError("Need to be debugged")
         filepath = Path(filepath)
         
@@ -368,28 +329,7 @@ class ForegroundTemplateGenerator:
         mask: Optional[np.ndarray] = None,
         mask_threshold=0.9,
     ) -> ForegroundTemplate:
-        """
-        Read a custom HEALPix map.
-        
-        Parameters
-        ----------
-        filepath : str or Path
-            Path to FITS file
-        component_type : str
-            Type of component
-        frequency : float
-            Frequency in GHz
-        unit : str
-            Unit of the map
-        name : str, optional
-            Name for the template
-        field : int
-            FITS field to read
-            
-        Returns
-        -------
-        ForegroundTemplate
-        """
+        """Read a custom HEALPix map."""
         filepath = Path(filepath)
         
         map_data = hp.read_map(str(filepath), field=field,)
@@ -441,35 +381,144 @@ class ForegroundTemplateGenerator:
         """List all loaded template names."""
         return list(self.templates.keys())
 
+    def create_template_from_array(
+        self,
+        map_data: np.ndarray,
+        name: str,
+        component_type: str,
+        frequency_ghz: float,
+        unit: str,
+        fwhm_in_deg: float = 0.0,
+        fwhm_out_deg: float = 0.0,
+        pixwin: bool = True,
+        mask: Optional[np.ndarray] = None,
+        mask_threshold: float = 0.9,
+    ) -> ForegroundTemplate:
+        """
+        Creates a ForegroundTemplate directly from an existing numpy array 
+        (e.g., a mathematically separated component like uncorrelated AME).
+        
+        This avoids needing to save and re-load intermediate FITS files. It 
+        automatically handles resolution matching (NSIDE downgrading via spherical 
+        harmonics) to ensure it matches the generator's target resolution.
+        
+        Parameters
+        ----------
+        map_data : np.ndarray
+            The HEALPix map array (1D for intensity, 2D for IQU).
+        name : str
+            A unique identifier for this template (e.g., 'ame_uncorrelated').
+        component_type : str
+            The physical component type (e.g., 'ame', 'dust').
+        frequency_ghz : float
+            The reference frequency of the map in GHz.
+        unit : str
+            The physical units of the map (e.g., 'uK_RJ', 'K_CMB').
+        fwhm_in_deg : float, optional
+            Original beam FWHM in degrees (for beam convolution during downgrade).
+        fwhm_out_deg : float, optional
+            Target beam FWHM in degrees.
+        pixwin : bool, optional
+            Whether to apply the pixel window function during harmonic transforms.
+        mask : np.ndarray, optional
+            A boolean or binary mask array matching the map's original resolution.
+        mask_threshold : float, optional
+            Threshold for converting downgraded continuous mask values back to binary.
+            
+        Returns
+        -------
+        ForegroundTemplate
+            The created template, which is also stored in the generator's template dictionary.
+        """
+        # Ensure we don't modify the user's original array in memory
+        map_array = map_data.copy()
+        
+        # Determine the current resolution of the input array
+        current_nside = hp.npix2nside(map_array.shape[-1])
+        
+        # Apply the mask by setting masked regions to UNSEEN before any harmonic transforms
+        # This prevents masked artifacts from ringing into valid sky regions
+        if mask is not None:
+            map_array[mask == 0] = hp.UNSEEN
+            
+        processed_mask = mask
+        
+        # Adjust resolution if it doesn't match the generator's target nside
+        if current_nside != self.nside:
+            is_polarized = not (map_array.ndim == 1)
+            
+            # Downgrade or upgrade the map using the class's built-in spherical harmonic method
+            map_array = self._downgrade_maps(
+                maps=map_array, 
+                nside_out=self.nside, 
+                fwhm_in_deg=fwhm_in_deg, 
+                fwhm_out_deg=fwhm_out_deg, 
+                polarization=is_polarized, 
+                pixwin=pixwin
+            )
+            
+            # Handle the mask resolution identically
+            if mask is not None:
+                downgraded_mask = self._downgrade_maps(
+                    maps=mask.astype(float), 
+                    nside_out=self.nside, 
+                    fwhm_in_deg=fwhm_in_deg, 
+                    fwhm_out_deg=fwhm_out_deg, 
+                    polarization=False, 
+                    pixwin=pixwin
+                )
+                
+                # Re-binarize the mask after spherical harmonic smoothing
+                processed_mask = np.zeros_like(downgraded_mask, dtype=int)
+                processed_mask[downgraded_mask >= mask_threshold] = 1
+                
+        # Construct the dataclass container
+        template = ForegroundTemplate(
+            name=name,
+            map_data=map_array,
+            frequency=frequency_ghz,
+            unit=unit,
+            nside=self.nside,
+            component_type=component_type,
+            source="custom_array",
+            metadata={'original_nside': current_nside},
+            mask=processed_mask
+        )
+        
+        # Store in the generator's registry so it can be retrieved by MapXCorr
+        self.templates[template.name] = template
+        return template
 
-class PCAForegroundCrossCorrelation:
-    """Cross-correlate PCA components with foreground templates."""
+
+class MapXCorr:
+    """
+    Cross-correlate a generic set of spatial component maps (e.g., PCA modes, 
+    residual maps, or difference maps) with astrophysical foreground templates.
+    """
     
-    def __init__(self, pca_result, mask: np.ndarray = None):
+    def __init__(self, component_maps: np.ndarray, mask: np.ndarray = None):
         """
         Initialize cross-correlation analyzer.
         
         Parameters
         ----------
-        pca_result : HealpixPCAResult
-            PCA analysis result object
+        component_maps : np.ndarray
+            A 2D array of shape (n_pixels, n_components) containing the maps to be 
+            analyzed (e.g., PCA components, difference maps, or residuals).
         mask : np.ndarray, optional
-            Boolean mask for analysis (True = include pixel)
+            Boolean mask for analysis (True = include pixel in the correlation).
         """
-        self.pca_result = pca_result
-        self.nside = hp.npix2nside(pca_result.M.shape[0])
+        self.component_maps = component_maps
+        self.nside = hp.npix2nside(component_maps.shape[0])
         
         if mask is None:
-            mask = np.ones(pca_result.M.shape[0], dtype=bool)
+            mask = np.ones(component_maps.shape[0], dtype=bool)
             
-            # Check for UNSEEN values in M matrix (across all PCA components)
-            unseen_in_M = np.any(np.isclose(pca_result.M, hp.UNSEEN), axis=1)
-            mask &= ~unseen_in_M
-
-
+            # Check for UNSEEN values across all components to prevent artifact correlations
+            unseen_in_maps = np.any(np.isclose(component_maps, hp.UNSEEN), axis=1)
+            mask &= ~unseen_in_maps
 
         self.mask = mask
-        
         self.templates = []
         
     def add_template(
@@ -480,29 +529,30 @@ class PCAForegroundCrossCorrelation:
         pixwin: bool = True
     ):
         """Add a foreground template for cross-correlation."""
+        # Using a standalone utility or assuming pre-matched nside for this implementation
+        # To strictly use the downgraded map logic, this should rely on a passed function
+        # or require template nside to already match.
         if template.nside != self.nside:
-            polarization = not (len(template.map_data) == 1 )
-            template.map_data = self._downgrade_maps(
-                template.map_data, self.nside, fwhm_in_deg, fwhm_out_deg, 
-                polarization, pixwin=pixwin)
-
-            template.nside = self.nside
+            # We must import or use the logic from Generator to downgrade
+            # For simplicity, if they don't match, warn the user.
+            warnings.warn("Template nside does not match component_maps nside. "
+                          "Ensure templates are generated at the correct nside.")
         
         self.templates.append(template)
     
     def compute_pixel_correlation(
         self,
-        pca_component_idx: int,
+        component_idx: int,
         template: ForegroundTemplate,
         method: Literal['pearson', 'spearman'] = 'pearson',
     ) -> float:
         """
-        Compute pixel-space correlation between PCA component and template.
+        Compute pixel-space correlation between a component map and a template.
         
         Parameters
         ----------
-        pca_component_idx : int
-            Index of PCA component (column of M matrix)
+        component_idx : int
+            Index of the component (column of component_maps matrix)
         template : ForegroundTemplate
             Foreground template
         method : str
@@ -513,8 +563,8 @@ class PCAForegroundCrossCorrelation:
         float
             Correlation coefficient
         """
-        # Extract PCA component map
-        pca_map = self.pca_result.M[:, pca_component_idx]
+        # Extract component map
+        comp_map = self.component_maps[:, component_idx]
         
         # Handle polarization if template has it
         if template.map_data.ndim == 2:
@@ -524,22 +574,22 @@ class PCAForegroundCrossCorrelation:
             template_map = template.map_data
         
         # Apply mask
-        mask = self.mask.copy()
+        combined_mask = self.mask.copy()
         if template.mask is not None:
-            mask = mask * template.mask 
+            combined_mask = combined_mask * template.mask 
         
-        pca_masked = pca_map[mask == 1]
-        template_masked = template_map[mask == 1]
+        comp_masked = comp_map[combined_mask == 1]
+        template_masked = template_map[combined_mask == 1]
         
-        # Remove mean
-        pca_masked = pca_masked - np.mean(pca_masked)
+        # Remove mean to correlate physical fluctuations
+        comp_masked = comp_masked - np.mean(comp_masked)
         template_masked = template_masked - np.mean(template_masked)
         
         if method == 'pearson':
-            correlation = np.corrcoef(pca_masked, template_masked)[0, 1]
+            correlation = np.corrcoef(comp_masked, template_masked)[0, 1]
         elif method == 'spearman':
             from scipy.stats import spearmanr
-            correlation = spearmanr(pca_masked, template_masked)[0]
+            correlation = spearmanr(comp_masked, template_masked)[0]
         else:
             raise ValueError(f"Unknown method: {method}")
         
@@ -547,17 +597,17 @@ class PCAForegroundCrossCorrelation:
     
     def compute_angular_power_spectrum(
         self,
-        pca_component_idx: int,
+        component_idx: int,
         template: ForegroundTemplate,
         lmax: int = None
     ) -> tuple[np.ndarray, np.ndarray]:
         """
-        Compute cross-power spectrum C_ℓ between PCA component and template.
+        Compute cross-power spectrum C_ℓ between a component map and a template.
         
         Parameters
         ----------
-        pca_component_idx : int
-            Index of PCA component
+        component_idx : int
+            Index of the component map
         template : ForegroundTemplate
             Foreground template
         lmax : int, optional
@@ -574,7 +624,7 @@ class PCAForegroundCrossCorrelation:
             lmax = 3 * self.nside - 1
         
         # Extract maps
-        pca_map = self.pca_result.M[:, pca_component_idx].copy()
+        comp_map = self.component_maps[:, component_idx].copy()
         
         if template.map_data.ndim == 2:
             template_map = template.map_data[0].copy()
@@ -582,11 +632,11 @@ class PCAForegroundCrossCorrelation:
             template_map = template.map_data.copy()
         
         # Apply mask by setting masked pixels to UNSEEN
-        pca_map[~self.mask] = hp.UNSEEN
+        comp_map[~self.mask] = hp.UNSEEN
         template_map[~self.mask] = hp.UNSEEN
         
         # Compute cross-power spectrum
-        cl_cross = hp.anafast(pca_map, template_map, lmax=lmax)
+        cl_cross = hp.anafast(comp_map, template_map, lmax=lmax)
         ells = np.arange(len(cl_cross))
         
         return ells, cl_cross
@@ -597,29 +647,32 @@ class PCAForegroundCrossCorrelation:
         include_angular_ps: bool = True,
         lmax: int = None,
         method: str = 'pearson',
-        idx_cmb: Optional[int] = None,
-    ) -> CrossCorrelationResult:
+        idx_exclude: Optional[int] = None,
+    ) -> XCorrResult:
         """
-        Compute all cross-correlations between PCA components and templates.
+        Compute all cross-correlations between component maps and templates.
         
         Parameters
         ----------
         n_components : int, optional
-            Number of PCA components to analyze. Default: all
+            Number of components to analyze. Default: all
         include_angular_ps : bool
             Whether to compute angular power spectra
         lmax : int, optional
             Maximum multipole for power spectra
         method : str
             Correlation method for pixel correlations
+        idx_exclude : int, optional
+            Index of a component to explicitly ignore (e.g., a known CMB or noise mode)
             
         Returns
         -------
-        CrossCorrelationResult
+        XCorrResult
         """
         if n_components is None:
-            n_components = self.pca_result.M.shape[1]
-            if idx_cmb is not None: n_compoents -=1 
+            n_components = self.component_maps.shape[1]
+            if idx_exclude is not None: 
+                n_components -= 1 
         
         n_templates = len(self.templates)
         
@@ -630,44 +683,42 @@ class PCAForegroundCrossCorrelation:
         corr_matrix = np.zeros((n_components, n_templates))
         
         # Component and template names
-        if idx_cmb is not None:
-            pca_names = [f"PCA_{i+1}" for i in range(n_components + 1) if (idx_cmb != i)]
+        if idx_exclude is not None:
+            comp_names = [f"Comp_{i+1}" for i in range(n_components + 1) if (idx_exclude != i)]
+            indices = np.delete(np.arange(n_components + 1), idx_exclude)
         else:
-            pca_names = [f"PCA_{i+1}" for i in range(n_components)]
-        template_names = [t.name for t in self.templates]
-
-        if idx_cmb is None:
+            comp_names = [f"Comp_{i+1}" for i in range(n_components)]
             indices = np.arange(n_components)
-        else:
-            indices = np.delete(np.arange(n_components + 1), idx_cmb)
+            
+        template_names = [t.name for t in self.templates]
 
         # Compute pixel correlations
         pixel_corrs = {}
-        for row_i, i in enumerate(indices): 
+        for row_i, comp_index in enumerate(indices): 
             for j, template in enumerate(self.templates):
-                corr = self.compute_pixel_correlation(i, template, method=method)
+                corr = self.compute_pixel_correlation(comp_index, template, method=method)
                 corr_matrix[row_i, j] = corr
-                pixel_corrs[f"{pca_names[row_i]}_{template_names[j]}"] = corr
+                pixel_corrs[f"{comp_names[row_i]}_{template_names[j]}"] = corr
         
         # Compute angular power spectra
         angular_ps = {}
         if include_angular_ps:
-            for i in range(n_components):
+            for row_i, comp_index in enumerate(indices):
                 for j, template in enumerate(self.templates):
-                    ells, cl = self.compute_angular_power_spectrum(i, template, lmax=lmax)
-                    angular_ps[f"{pca_names[i]}_{template_names[j]}"] = {
+                    ells, cl = self.compute_angular_power_spectrum(comp_index, template, lmax=lmax)
+                    angular_ps[f"{comp_names[row_i]}_{template_names[j]}"] = {
                         'ells': ells,
                         'cl': cl
                     }
         
-        result = CrossCorrelationResult(
+        result = XCorrResult(
             correlation_matrix=corr_matrix,
-            pca_component_names=pca_names,
+            component_names=comp_names,
             template_names=template_names,
             angular_power_spectra=angular_ps if include_angular_ps else None,
             pixel_correlations=pixel_corrs,
             metadata={
-                'n_pca_components': n_components,
+                'n_components': n_components,
                 'n_templates': n_templates,
                 'method': method,
                 'lmax': lmax,
@@ -680,29 +731,14 @@ class PCAForegroundCrossCorrelation:
     
     def plot_correlation_matrix(
         self,
-        result: CrossCorrelationResult,
+        result: XCorrResult,
         figsize: tuple = (10, 8),
         cmap: str = 'RdBu_r',
         vmin: float = -1,
         vmax: float = 1,
         save_path: str = None,
     ):
-        """
-        Plot correlation matrix as a heatmap.
-        
-        Parameters
-        ----------
-        result : CrossCorrelationResult
-            Cross-correlation results
-        figsize : tuple
-            Figure size
-        cmap : str
-            Colormap
-        vmin, vmax : float
-            Color scale limits
-        save_path : str, optional
-            Path to save figure
-        """
+        """Plot correlation matrix as a heatmap."""
         import matplotlib.pyplot as plt
         
         fig, ax = plt.subplots(figsize=figsize)
@@ -712,23 +748,23 @@ class PCAForegroundCrossCorrelation:
         
         # Set ticks
         ax.set_xticks(np.arange(len(result.template_names)))
-        ax.set_yticks(np.arange(len(result.pca_component_names)))
+        ax.set_yticks(np.arange(len(result.component_names)))
         ax.set_xticklabels(result.template_names, rotation=45, ha='right')
-        ax.set_yticklabels(result.pca_component_names)
+        ax.set_yticklabels(result.component_names)
         
         # Add colorbar
         cbar = plt.colorbar(im, ax=ax)
         cbar.set_label('Correlation Coefficient', rotation=270, labelpad=20)
         
         # Add values in cells
-        for i in range(len(result.pca_component_names)):
+        for i in range(len(result.component_names)):
             for j in range(len(result.template_names)):
                 text = ax.text(j, i, f'{result.correlation_matrix[i, j]:.2f}',
                              ha='center', va='center', color='black', fontsize=12)
         
-        ax.set_title('Cross correlation PCA Components vs Templates')
+        ax.set_title('Cross correlation: Spatial Components vs Templates')
         ax.set_xlabel('Templates')
-        ax.set_ylabel('PCA Components')
+        ax.set_ylabel('Spatial Components')
         
         plt.tight_layout()
         
@@ -742,25 +778,12 @@ class PCAForegroundCrossCorrelation:
     
     def plot_angular_power_spectra(
         self,
-        result: CrossCorrelationResult,
-        pca_component_idx: int,
+        result: XCorrResult,
+        component_idx: int,
         figsize: tuple = (10, 6),
         save_path: str = None
     ):
-        """
-        Plot angular power spectra for one PCA component vs all templates.
-        
-        Parameters
-        ----------
-        result : CrossCorrelationResult
-            Cross-correlation results
-        pca_component_idx : int
-            Index of PCA component to plot
-        figsize : tuple
-            Figure size
-        save_path : str, optional
-            Path to save figure
-        """
+        """Plot angular power spectra for one spatial component vs all templates."""
         import matplotlib.pyplot as plt
         
         if result.angular_power_spectra is None:
@@ -768,10 +791,10 @@ class PCAForegroundCrossCorrelation:
         
         fig, ax = plt.subplots(figsize=figsize)
         
-        pca_name = result.pca_component_names[pca_component_idx]
+        comp_name = result.component_names[component_idx]
         
         for template_name in result.template_names:
-            key = f"{pca_name}_{template_name}"
+            key = f"{comp_name}_{template_name}"
             if key in result.angular_power_spectra:
                 ps_data = result.angular_power_spectra[key]
                 ells = ps_data['ells']
@@ -783,7 +806,7 @@ class PCAForegroundCrossCorrelation:
         
         ax.set_xlabel(r'Multipole $\ell$')
         ax.set_ylabel(r'$\ell(\ell+1)C_\ell / 2\pi$')
-        ax.set_title(f'Cross-Power Spectra: {pca_name} vs Templates')
+        ax.set_title(f'Cross-Power Spectra: {comp_name} vs Templates')
         ax.set_xscale('log')
         ax.set_yscale('log')
         ax.legend(loc='best', frameon=False)

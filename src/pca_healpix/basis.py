@@ -1,5 +1,5 @@
 import numpy as np
-from .models import MBB, PowLaw, CMBAnisotropies, AMESpDust
+from .models import MBB, PowLaw, CMBAnisotropies, AMESpDust, CommanderLine, ThermalSZ, FreeFree
 
 def build_expansion_matrix(sed_components):
     """
@@ -66,37 +66,49 @@ def predict_pca_components(A, X, S, sigma=1.0, return_transform=False):
 
 def generate_me_basis(
         order_basis, freqs,
-        dust_terms=None, A_d_map=None, beta_d_map=None, T_d_map=None, nu_d=None,
+        dust_configs=None,
         synch_terms=None, A_s_map=None, beta_s_map=None, nu_s=None,
         cmb_terms=None, cmb_map=None,
         uds_conv=1, uds_conv_cmb=1, 
         ff_terms=None, ff_model='powerlaw', A_ff_map=None, 
-        beta_ff_map=None, nu_ff=None,
+        beta_ff_map=None, nu_ff=None, EM_map=None, Te_map=None,
         ame_terms=None, A_a_map=None, nu_a=None,
         nu_peak_map=None, nu_peak_ref=None,
         ame2_terms=None, A_a2_map=None, nu_a2=None,
-        nu_peak2_map=None, nu_peak2_ref=None,
+        nu_peak2_map=None, nu_peak2_ref=None, ame_sum=False,
+        co10_terms=None, co10_map=None, 
+        co21_terms=None, co21_map=None, 
+        co32_terms=None, co32_map=None, 
+        xline_terms=None, xline_map=None,
+        uds_conv_ml=1, sum_lines=False,
+        tsz_terms=None, y_map=None,
     ):
     D_COMPS = {}
-    if dust_terms:
-        dust = MBB(
-            name='d',
-            A_map=A_d_map, 
-            beta_map=beta_d_map, 
-            T_map=T_d_map, 
-            nu0=nu_d, 
-            uds_conv=uds_conv
-        )
+    if dust_configs is not None:
+        # Loop over as many dust components as the user provides
+        for config in dust_configs:
+            comp_name = config.get('name', 'd') # e.g., 'd1', 'd2'
+            terms = config.get('terms', ['0'])
+            label = config.get('label', None)
+            
+            dust_model = MBB(
+                name=comp_name,
+                A_map=config['A_map'], 
+                beta_map=config['beta_map'], 
+                T_map=config['T_map'], 
+                nu0=config['nu0'], 
+                uds_conv=uds_conv,
+                label=label,
+            )
+            
+            dust_comps, dust_labels = dust_model.get_expansion(freqs, terms=terms)
+            dust_maps = dust_model.get_coefficient_maps(terms=terms)
 
-        
-        dust_comps, dust_labels = dust.get_expansion(freqs, terms=dust_terms)
-        dust_maps = dust.get_coefficient_maps(terms=dust_terms)
-
-        D_COMPS["d"] = {
-            "comps": dust_comps,
-            "labels": dust_labels,
-            "maps": dust_maps,
-        }
+            D_COMPS[comp_name] = {
+                "comps": dust_comps,
+                "labels": dust_labels,
+                "maps": dust_maps,
+            }
 
     if synch_terms: 
         synch = PowLaw(
@@ -139,8 +151,17 @@ def generate_me_basis(
                 nu0=nu_ff, 
                 uds_conv=uds_conv
             )
+        elif ff_model == "physical":
+            print("FF physical model")
+            freefree = FreeFree(
+                name='f',
+                EM=EM_map, 
+                Te_map=Te_map, 
+                uds_conv=uds_conv
+            )
         else:
-            raise NotImplementedError
+            raise ValueError(f"Unknown ff_model: '{ff_model}'. Use 'powerlaw' or 'physical'.")
+        
         
         ff_comps, ff_labels = freefree.get_expansion(freqs, terms=ff_terms)
         ff_maps = freefree.get_coefficient_maps(terms=ff_terms)
@@ -150,43 +171,209 @@ def generate_me_basis(
             "labels": ff_labels,
             "maps": ff_maps,
         }
-    if ame_terms:
-        
-        ame = AMESpDust(
-            name="a", 
-            uds_conv=uds_conv, 
-            A_map=A_a_map, 
-            nu_peak_map=nu_peak_map, 
-            nu_ref=nu_a, 
-            nu_peak_ref=nu_peak_ref
-        )
-        ame_comps, ame_labels = ame.get_expansion(freqs, terms=ame_terms)
-        ame_maps = ame.get_coefficient_maps(terms=ame_terms)
 
-        D_COMPS["a"] = {
-            "comps": ame_comps,
-            "labels": ame_labels,
-            "maps": ame_maps,
-        }
-    if ame2_terms:
-        ame2 = AMESpDust(
-            name="a2", 
-            uds_conv=uds_conv, 
-            A_map=A_a2_map, 
-            nu_peak_map=nu_peak2_map, 
-            nu_ref=nu_a2, 
-            nu_peak_ref=nu_peak2_ref
+    if ame_sum:
+        if ame_terms and ame2_terms:
+            print("Combining AME components using PCA")
+            
+            # 1. Instantiate the two AME models
+            ame1 = AMESpDust(
+                name="a1", 
+                uds_conv=uds_conv, 
+                A_map=A_a_map, 
+                nu_peak_map=nu_peak_map, 
+                nu_ref=nu_a, 
+                nu_peak_ref=nu_peak_ref
+            )
+
+            ame2 = AMESpDust(
+                name="a2", 
+                uds_conv=uds_conv, 
+                A_map=A_a2_map, 
+                nu_peak_map=nu_peak2_map, 
+                nu_ref=nu_a2, 
+                nu_peak_ref=nu_peak2_ref
+            )
+
+            # 2. Get their individual expansions
+            ame1_comps, _ = ame1.get_expansion(freqs, terms=ame_terms)
+            ame1_maps = ame1.get_coefficient_maps(terms=ame_terms)
+
+            ame2_comps, _ = ame2.get_expansion(freqs, terms=ame2_terms)
+            ame2_maps = ame2.get_coefficient_maps(terms=ame2_terms)
+
+            # 3. Create dictionaries to hold the composite results
+            composite_ame_comps = {}
+            composite_ame_labels = {}
+            composite_ame_maps = {}
+
+            # 4. Loop through the requested moments (usually just '0' for AME sum)
+            for moment in ame_terms:
+                if moment in ame2_terms:
+                    active_ame_seds = [ame1_comps[moment], ame2_comps[moment]]
+                    active_ame_maps = [ame1_maps[moment], ame2_maps[moment]]
+                    
+                    # Apply PCA to find the dominant composite vector
+                    comp_sed, comp_map = calculate_composite_line_pca(
+                        active_ame_seds, 
+                        active_ame_maps
+                    )
+                    
+                    composite_ame_comps[moment] = comp_sed
+                    composite_ame_maps[moment] = comp_map
+                    
+                    # Update label logic
+                    if moment == '0':
+                        composite_ame_labels[moment] = r"$S_{ame, PCA}$"
+                    else:
+                        composite_ame_labels[moment] = rf"$S_{{ame, PCA, {moment}}}$"
+                else:
+                    # If ame2 doesn't have this moment, just use ame1
+                    composite_ame_comps[moment] = ame1_comps[moment]
+                    composite_ame_maps[moment] = ame1_maps[moment]
+                    composite_ame_labels[moment] = ame1.get_expansion(freqs, terms=[moment])[1][moment]
+
+            # 5. Store the final composite in the main dictionary
+            D_COMPS["a"] = {
+                "comps": composite_ame_comps,
+                "labels": composite_ame_labels,
+                "maps": composite_ame_maps,
+            }
+
+    else:
+        if ame_terms:
+            print("Ame 1")
+            ame = AMESpDust(
+                name="a", 
+                uds_conv=uds_conv, 
+                A_map=A_a_map, 
+                nu_peak_map=nu_peak_map, 
+                nu_ref=nu_a, 
+                nu_peak_ref=nu_peak_ref
+            )
+            ame_comps, ame_labels = ame.get_expansion(freqs, terms=ame_terms)
+            ame_maps = ame.get_coefficient_maps(terms=ame_terms)
+
+            D_COMPS["a"] = {
+                "comps": ame_comps,
+                "labels": ame_labels,
+                "maps": ame_maps,
+            }
+        if ame2_terms:
+            print("AME 2")
+            ame2 = AMESpDust(
+                name="a2", 
+                uds_conv=uds_conv, 
+                A_map=A_a2_map, 
+                nu_peak_map=nu_peak2_map, 
+                nu_ref=nu_a2, 
+                nu_peak_ref=nu_peak2_ref
+            )
+            ame2_comps, ame2_labels = ame2.get_expansion(freqs, terms=ame2_terms)
+            ame2_maps = ame2.get_coefficient_maps(terms=ame2_terms)
+            D_COMPS["a2"] = {"comps": ame2_comps, "labels": ame2_labels, "maps": ame2_maps}
+
+    if sum_lines:
+        active_line_seds = []
+        active_line_maps = []
+        if co10_terms:
+            co10_model = CommanderLine(name='co10', target_channels_ghz=[100.0], A_map=co10_map, uds_conv=uds_conv_ml)
+            co10_comps, _ = co10_model.get_expansion(freqs, terms=co10_terms)
+            active_line_seds.append(co10_comps['0'])
+            active_line_maps.append(co10_model.get_coefficient_maps(terms=co10_terms)['0'])
+
+        if co21_terms:
+            co21_model = CommanderLine(name='co21', target_channels_ghz=[217.0], A_map=co21_map, uds_conv=uds_conv_ml)
+            co21_comps, _ = co21_model.get_expansion(freqs, terms=co21_terms)
+            active_line_seds.append(co21_comps['0'])
+            active_line_maps.append(co21_model.get_coefficient_maps(terms=co21_terms)['0'])
+
+        if co32_terms:
+            co32_model = CommanderLine(name='co32', target_channels_ghz=[353.0], A_map=co32_map, uds_conv=uds_conv_ml)
+            co32_comps, labels = co32_model.get_expansion(freqs, terms=co32_terms)
+            active_line_seds.append(co32_comps['0'])
+            active_line_maps.append(co32_model.get_coefficient_maps(terms=co32_terms)['0'])
+
+        if xline_terms:
+            xline_model = CommanderLine(
+                name='xline', 
+                target_channels_ghz=[94.0, 100.0], 
+                channel_ratios=[4.5, 1.0], 
+                A_map=xline_map, 
+                uds_conv=uds_conv_ml
+            )
+            print(f'channel ratios = {[4.5, 1.0]}')
+            xline_comps, _ = xline_model.get_expansion(freqs, terms=xline_terms)
+            active_line_seds.append(xline_comps['0'])
+            active_line_maps.append(xline_model.get_coefficient_maps(terms=xline_terms)['0'])
+
+
+        if len(active_line_seds) > 0:
+            # Use data-driven PCA to find the best composite line basis
+            composite_sed, composite_map = calculate_composite_line_pca(
+                active_line_seds, 
+                active_line_maps
+            )
+            
+            # Add this dominant mode to your dictionary for the Moment Expansion
+            D_COMPS["lines"] = {
+                "comps": {"0": composite_sed},
+                "labels": {"0": r"$S_{lines, PCA}$"},
+                "maps": {"0": composite_map}
+            }
+    else:
+        if co10_terms:
+            co10 = CommanderLine(name='co10', target_channels_ghz=[100.0], A_map=co10_map, uds_conv=uds_conv_ml)
+            comps, labels = co10.get_expansion(freqs, terms=co10_terms)
+            maps = co10.get_coefficient_maps(terms=co10_terms)
+            D_COMPS["co10"] = {"comps": comps, "labels": labels, "maps": maps}
+
+        if co21_terms:
+            co21 = CommanderLine(name='co21', target_channels_ghz=[217.0], A_map=co21_map, uds_conv=uds_conv_ml)
+            comps, labels = co21.get_expansion(freqs, terms=co21_terms)
+            maps = co21.get_coefficient_maps(terms=co21_terms)
+            D_COMPS["co21"] = {"comps": comps, "labels": labels, "maps": maps}
+
+        if co32_terms:
+            co32 = CommanderLine(name='co32', target_channels_ghz=[353.0], A_map=co32_map, uds_conv=uds_conv_ml)
+            comps, labels = co32.get_expansion(freqs, terms=co32_terms)
+            maps = co32.get_coefficient_maps(terms=co32_terms)
+            D_COMPS["co32"] = {"comps": comps, "labels": labels, "maps": maps}
+
+        if xline_terms:
+            xline = CommanderLine(
+                name='xline', 
+                target_channels_ghz=[94.0, 100.0], 
+                channel_ratios=[1.0, 1.0], 
+                A_map=xline_map, 
+                uds_conv=uds_conv_ml
+            )
+            comps, labels = xline.get_expansion(freqs, terms=xline_terms)
+            maps = xline.get_coefficient_maps(terms=xline_terms)
+            D_COMPS["xline"] = {"comps": comps, "labels": labels, "maps": maps}
+
+    if tsz_terms:
+        tsz = ThermalSZ(
+            name='tsz',
+            y_map=y_map,              # Provide your Compton-y parameter map
+            uds_conv=uds_conv_cmb     # Usually shares the CMB unit conversion
         )
-        ame2_comps, ame2_labels = ame2.get_expansion(freqs, terms=ame2_terms)
-        ame2_maps = ame2.get_coefficient_maps(terms=ame2_terms)
-        D_COMPS["a2"] = {"comps": ame2_comps, "labels": ame2_labels, "maps": ame2_maps}
+
+        tsz_comps, tsz_labels = tsz.get_expansion(freqs, terms=tsz_terms)
+        tsz_maps = tsz.get_coefficient_maps(terms=tsz_terms)
+
+        D_COMPS["tsz"] = {
+            "comps": tsz_comps,
+            "labels": tsz_labels,
+            "maps": tsz_maps,
+        }
 
 
     sed_expansion = []
     sed_labels = []
     maps_expansion = []
     for comp in order_basis:
-        comp_name, moment = comp.split("_")
+        comp_name, moment = comp.rsplit("_", 1)
         sed_expansion.append(D_COMPS[comp_name]['comps'][moment])
         sed_labels.append(D_COMPS[comp_name]['labels'][moment])
         maps_expansion.append(D_COMPS[comp_name]['maps'][moment])
@@ -201,3 +388,55 @@ def generate_me_basis(
         "physical_basis": X,
         "orthonormal_basis": Y,
     }
+
+
+
+def calculate_composite_line_pca(list_of_seds, list_of_maps):
+    """
+    Combines individual molecular line models and performs a Principal Component 
+    Analysis (via SVD) to extract the dominant composite line map and its SED.
+    
+    Scientifically, this assumes that while different molecular transitions 
+    (e.g., CO 1-0 vs 3-2) have slightly different morphologies due to excitation 
+    conditions, they are largely co-spatial. The 1st principal component captures 
+    this shared molecular cloud morphology, and the 1st eigenvector captures 
+    the data-driven line ratios (SED).
+    
+    Parameters:
+        list_of_seds (list of 1D arrays): SED vectors for each line (N_freqs).
+        list_of_maps (list of 1D arrays): Unrolled spatial maps for each line (N_pixels).
+        
+    Returns:
+        composite_sed (np.ndarray): The 1st eigenvector scaled by variance.
+        composite_map (np.ndarray): The 1st principal component spatial map.
+    """
+    n_freqs = len(list_of_seds[0])
+    n_pixels = len(list_of_maps[0])
+    
+    # 1. Build the total physical line emission matrix (N_freqs, N_pixels)
+    total_line_emission = np.zeros((n_freqs, n_pixels))
+    
+    for sed, spatial_map in zip(list_of_seds, list_of_maps):
+        # Outer product: distributes the line's SED across its spatial footprint
+        total_line_emission += np.outer(sed, spatial_map)
+        
+    # 2. Perform Singular Value Decomposition (Uncentered PCA)
+    # We use uncentered SVD here rather than strict PCA (mean-subtracted) 
+    # because we want to model the absolute physical emission, not just the variance.
+    U, S, Vh = np.linalg.svd(total_line_emission, full_matrices=False)
+    
+    # 3. Extract the dominant Rank-1 approximation
+    # U[:, 0] is the spectral eigenvector (the composite SED)
+    # Vh[0, :] is the spatial principal component (the composite map)
+    # S[0] is the singular value (scaling amplitude)
+    
+    composite_sed = U[:, 0] * S[0]
+    composite_map = Vh[0, :]
+    
+    # 4. Enforce physical positivity (SVD eigenvectors have arbitrary signs)
+    # Molecular line emission should generally be positive.
+    if np.sum(composite_sed) < 0:
+        composite_sed *= -1.0
+        composite_map *= -1.0
+        
+    return composite_sed, composite_map

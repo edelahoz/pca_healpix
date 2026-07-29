@@ -26,13 +26,16 @@ def _get_spdust_interpolator():
     """Lazily downloads and loads the SpDust template."""
     global _SPDUST_INTERP
     if _SPDUST_INTERP is None:
+        module_directory = os.path.dirname(os.path.abspath(__file__))
         filename = "emissivity.txt"
         url = "https://portal.nersc.gov/project/cmb/pysm-data/pysm_2/emissivity.txt"
-        if not os.path.exists(filename):
+
+        file_path = os.path.join(module_directory, filename)
+        if not os.path.exists(file_path):
             print(f"Downloading {filename} from NERSC...")
-            urllib.request.urlretrieve(url, filename)
+            urllib.request.urlretrieve(url, file_path)
         
-        freq_temp, emiss_temp = np.loadtxt(filename, unpack=True)
+        freq_temp, emiss_temp = np.loadtxt(file_path, unpack=True)
         _SPDUST_INTERP = interp1d(
             np.log(freq_temp), 
             np.log(emiss_temp), 
@@ -60,7 +63,7 @@ def get_spdust_sed(freqs, nu_peak, nu_ref, nu_peak_ref=30.0, uds_conv=1.0):
     return sed * uds_conv
 
 # --- Free-free Specific Helpers ---
-def get_freefree_sed(freqs, T_e, uds_conv=1.0):
+def deprecated_get_freefree_sed(freqs, T_e, uds_conv=1.0):
     """
     Computes the physical Free-Free SED for an Emission Measure (EM) of 1 pc cm^-6.
     Uses the Draine 2011 Gaunt factor approximation.
@@ -80,6 +83,35 @@ def get_freefree_sed(freqs, T_e, uds_conv=1.0):
     # 3. Physical intensity: I_nu = B_nu(T_e) * tau
     # planck_f returns SI intensity; multiplying by tau gives the free-free intensity
     return planck_f(freqs, T_e) * tau * uds_conv
+
+def get_freefree_sed(freqs, T_e, uds_conv=1.0):
+    """
+    Computes the physical Free-Free SED for an Emission Measure (EM) of 1 pc cm^-6.
+    Uses the Draine 2011 Gaunt factor approximation.
+    
+    Returns the SED in units dictated by uds_conv (typically MJy/sr per unit EM).
+    
+    Parameters:
+        freqs: Frequency array in GHz
+        T_e: Electron temperature in K
+        uds_conv: Unit conversion array (e.g., K_RJ to MJy/sr)
+    """
+    print("new freefree sed")
+    freqs = np.asarray(freqs)
+    
+    # 1. Calculate Draine 2011 Free-Free gaunt factor (g_ff)
+    term = 5.960 - (np.sqrt(3) / np.pi) * np.log(freqs * (T_e / 10000.0)**-1.5)
+    g_ff = np.log(np.exp(term) + np.e)
+    
+    # 2. Calculate Optical depth (tau) for EM = 1 pc cm^-6
+    tau = 0.03014 * (T_e ** -1.5) * (freqs ** -2) * g_ff
+    
+    # 3. Calculate Brightness Temperature (T_b) in the optically thin limit.
+    # T_b = T_e * (1 - e^-tau) ≈ T_e * tau
+    temperature_brightness_rj = T_e * tau
+    
+    # 4. Apply unit conversion (K_RJ -> Target Intensity Unit)
+    return temperature_brightness_rj * uds_conv
 
 
 # =====================================================================
@@ -167,7 +199,7 @@ class MBB(MomentExpansionSED):
     """Modified Black Body Dust Model and its moment expansions."""
     N_DEV_MAX = 3
     
-    def __init__(self, name='dust', A_map=None, beta_map=None, T_map=None, nu0=None, uds_conv=1):
+    def __init__(self, name='dust', A_map=None, beta_map=None, T_map=None, nu0=None, uds_conv=1, label=None):
         super().__init__(name, uds_conv=uds_conv)
         assert A_map is not None, "A_map is required"
         assert beta_map is not None, "beta_d_map is required"
@@ -180,12 +212,17 @@ class MBB(MomentExpansionSED):
         self.T_map = T_map
         self.T = np.mean(T_map)
         self.nu0 = nu0
+        self.label = label
 
 
     def _compute_terms(self, freqs, n_dev=2):
         S_0 = mbb(freqs, self.nu0, self.beta, self.T) * self.uds_conv
 
-        terms = {'0': (S_0, rf"$S_d$")}
+        if self.label is not None:
+            label = self.label
+        else:
+            label = self.name
+        terms = {'0': (S_0, rf"$S_{{{label}}}$")}
 
         if n_dev >= 1:
             x = cte.h * freqs * 1e9 / (cte.k * self.T)
@@ -197,8 +234,8 @@ class MBB(MomentExpansionSED):
             S_b = np.log(freqs / self.nu0) * S_0
             S_T = S_0 / self.T * (f_x - f_x0)
             
-            terms['b'] = (S_b, rf"$S_{{{self.name},\beta}}$")
-            terms['T'] = (S_T, rf"$S_{{{self.name},T}}$")
+            terms['b'] = (S_b, rf"$S_{{{label},\beta}}$")
+            terms['T'] = (S_T, rf"$S_{{{label},T}}$")
 
         if n_dev >= 2:
             g_x  = f_x * (1 - (x / np.expm1(x)))
@@ -208,9 +245,9 @@ class MBB(MomentExpansionSED):
             S_bT = np.log(freqs / self.nu0) * S_T
             S_TT = S_T / self.T * (f_x - f_x0) - (S_T / self.T) - (S_0 / self.T ** 2) * (g_x - g_x0)
             
-            terms['bb'] = (S_bb, rf"$S_{{{self.name},\beta^2}}$")
-            terms['bT'] = (S_bT, rf"$S_{{{self.name},\beta T}}$")
-            terms['TT'] = (S_TT, rf"$S_{{{self.name},T^2}}$")
+            terms['bb'] = (S_bb, rf"$S_{{{label},\beta^2}}$")
+            terms['bT'] = (S_bT, rf"$S_{{{label},\beta T}}$")
+            terms['TT'] = (S_TT, rf"$S_{{{label},T^2}}$")
             
         if n_dev >= 3:
             h_x  = x * g_x * (1 - x / np.expm1(x)) 
@@ -267,7 +304,7 @@ class PowLaw(MomentExpansionSED):
 
     def _compute_terms(self, freqs, n_dev=2):
         S_0 = (freqs / self.nu0) ** self.beta * self.uds_conv
-        terms = {'0': (S_0, rf"$S_{self.name}$")}
+        terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
         
         for n in range(1, n_dev + 1):
             terms[n * 'b'] = ((np.log(freqs / self.nu0) ** n) * S_0, rf"$S_{{{self.name},\beta^{n}}}$" if n > 1 else rf"$S_{{{self.name},\beta}}$")
@@ -453,4 +490,103 @@ class FreeFree(MomentExpansionSED):
         if n_dev >= 2:
             coeff['TT'] = self.EM * (d_Te ** 2) / 2.0
             
+        return coeff
+
+class CommanderLine(MomentExpansionSED):
+    """
+    Assigns Commander line products to the specific frequency channels they 
+    are known to contaminate, matching the Planck 2015 component separation logic.
+    """
+    N_DEV_MAX = 0
+    
+    def __init__(self, name, target_channels_ghz, A_map=None, uds_conv=1, channel_ratios=None):
+        super().__init__(name, uds_conv=uds_conv)
+        assert A_map is not None, f"A_map is required for {self.name}"
+        
+        self.A_map = A_map
+        self.target_channels_ghz = np.atleast_1d(target_channels_ghz)
+        
+        # If the line affects multiple channels differently (like the X-line)
+        if channel_ratios is None:
+            self.channel_ratios = np.ones_like(self.target_channels_ghz, dtype=float)
+        else:
+            self.channel_ratios = np.atleast_1d(channel_ratios)
+
+    def _compute_terms(self, freqs, n_dev=0):
+        freqs = np.asarray(freqs)
+        S_0 = np.zeros_like(freqs, dtype=float)
+        
+        # Manually assign the line amplitude to the specified target channels
+        for target_freq, ratio in zip(self.target_channels_ghz, self.channel_ratios):
+            # Find the exact channel index in your discrete freqs array
+            idx_channel = np.argmin(np.abs(freqs - target_freq))
+            
+            if isinstance(self.uds_conv, np.ndarray):
+                S_0[idx_channel] = ratio * self.uds_conv[idx_channel]
+            else:
+                S_0[idx_channel] = ratio * self.uds_conv
+                
+        return {'0': (S_0, rf"$S_{{{self.name}}}$")}
+
+    def _compute_coefficient_maps(self, n_dev=0):
+        return {'0': self.A_map}
+
+
+
+class ThermalSZ(MomentExpansionSED):
+    """
+    Thermal Sunyaev-Zeldovich (tSZ) effect model.
+    
+    The tSZ effect describes the spectral distortion of the CMB caused by 
+    inverse Compton scattering off hot electrons. The amplitude of this 
+    effect is tracked by the dimensionless Compton-y parameter map.
+    
+    This class models the standard non-relativistic tSZ spectral signature.
+    """
+    N_DEV_MAX = 0
+
+    def __init__(self, name='tsz', y_map=None, T_CMB=2.7255, uds_conv=1):
+        """
+        Parameters:
+            name (str): Component identifier.
+            y_map (np.ndarray): Physical map of the Compton-y parameter.
+            uds_conv (float/array): Unit conversion factor (e.g., to MJy/sr or K_RJ).
+        """
+        super().__init__(name, uds_conv=uds_conv)
+        assert y_map is not None, "y_map (Compton-y amplitude) is required for ThermalSZ"
+        
+        self.y_map = y_map
+        self.T_CMB = T_CMB
+
+    def _compute_terms(self, freqs_ghz, n_dev=0):
+        """
+        Calculates the frequency dependence of the tSZ effect in physical intensity units.
+        """
+        freqs_hz = freqs_ghz * 1e9
+        
+        # x = h*nu / k*T
+        x = (cte.h * freqs_hz) / (cte.k * self.T_CMB)
+        
+        # 1. Dimensionless tSZ shape (Delta T / T)
+        coth_half_x = (np.exp(x) + 1.0) / np.expm1(x)
+        spectral_dependence = (x * coth_half_x - 4.0)
+        
+        # 2. CMB Intensity and its temperature derivative shape
+        B_nu = planck_f(freqs_ghz, self.T_CMB)   # Base CMB Intensity (SI)
+        f_x = x * np.exp(x) / np.expm1(x)        # Derivative shape factor
+        
+        # 3. Final physical SED
+        # Delta_I = y * (Delta T / T) * (T * dB_nu/dT)
+        # S_0 represents the SED per unit y.
+        S_0 = spectral_dependence * (B_nu * f_x) * self.uds_conv
+        
+        terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
+        
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=0):
+        """
+        Returns the zero-th moment spatial map (the Compton-y map).
+        """
+        coeff = {'0': self.y_map}
         return coeff

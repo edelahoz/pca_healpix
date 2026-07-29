@@ -860,3 +860,89 @@ def plot_fractional_variance_matrix(
         print(f"Figure saved to: {save_path}")
         
     return fig, ax
+
+def plot_residual_histograms(maps_true, maps_pred, component_labels=None, bins=80, remove_monodip=False):
+    """
+    Plots a polished grid of histograms showing the difference between true and predicted PCA maps.
+    Calculates statistics and clips extreme outliers for better visualization.
+    """
+    n_components = len(maps_true)
+    n_cols = 3
+    n_rows = int(np.ceil(n_components / n_cols))
+    
+    # Set up the figure with a clean, white background
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(14, 4.5 * n_rows), facecolor='white', sharey=True)
+    axes = np.atleast_1d(axes).flatten() # Ensure iterable even if 1x1
+    
+    for i in range(n_components):
+        ax = axes[i]
+        
+        # Calculate the residual (Difference)
+        if remove_monodip:
+            map_t = maps_true[i].copy()
+            map_p = maps_pred[i].copy() # Fixed typo: maps_p -> map_p
+            
+            # Create mask for valid pixels
+            valid_mask = (map_t != hp.UNSEEN) & (map_p != hp.UNSEEN) & np.isfinite(map_t) & np.isfinite(map_p)
+        
+            # Remove dipole (using standard healpy)
+            map_t = hp.remove_dipole(map_t, bad=hp.UNSEEN)
+            map_p = hp.remove_dipole(map_p, bad=hp.UNSEEN)
+            
+            # Calculate residual
+            residual_map = map_t - map_p # Fixed typo: maps_t -> map_t
+            
+            # Apply mask to grab only the valid pixels (bypassing the hp.UNSEEN bug)
+            valid_pixels = residual_map[valid_mask]
+            
+        else:
+            residual_map = maps_true[i] - maps_pred[i]
+            # Standard check if we aren't explicitly dealing with hp.UNSEEN
+            valid_pixels = residual_map[np.isfinite(residual_map) & (residual_map != hp.UNSEEN)]
+            
+        mean_val = np.mean(valid_pixels)
+        std_val = np.std(valid_pixels)
+
+        vmin, vmax = np.percentile(valid_pixels, [0.5, 99.5])
+        
+        ax.hist(
+            valid_pixels, 
+            bins=bins, 
+            range=(vmin, vmax),
+            histtype='step',
+            color='#348ABD',     # White borders between bins
+            linewidth=2,
+            alpha=.9, 
+            log=True
+        )
+        
+        title = component_labels[i] if component_labels else f"Component {i+1}"
+        ax.set_title(f"Residuals: {title}", fontsize=12, fontweight='bold', pad=10)
+        ax.set_xlabel(r"$\Delta$ (True - Predicted)", fontsize=10)
+        if i % n_cols == 0: ax.set_ylabel("Pixel Count", fontsize=10)
+        
+        # Soft grid behind the data
+        ax.grid(True, axis='y', alpha=0.3, linestyle='--')
+        ax.set_axisbelow(True)
+        
+        
+        # Center line
+        ax.axvline(0, color='#A60628', linestyle='--', linewidth=1.5, alpha=0.8) # Muted red
+
+        stats_text = f"$\mu = ${mean_val:.2e}\n$\sigma = ${std_val:.2e}"
+        ax.text(
+            0.05, 0.95, stats_text, 
+            transform=ax.transAxes, 
+            fontsize=12,
+            verticalalignment='top', 
+            horizontalalignment='left',
+            bbox=dict(boxstyle='round,pad=0.5', facecolor='white', alpha=0.8, edgecolor='gray', linewidth=0.5)
+        )
+        
+    # Hide any unused subplots
+    for j in range(n_components, len(axes)):
+        axes[j].set_visible(False)
+        
+    plt.tight_layout(pad=2.0)
+    
+    return fig

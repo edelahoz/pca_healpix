@@ -1,5 +1,5 @@
 import numpy as np
-from .models import MBB, PowLaw, CMBAnisotropies, AMESpDust, CommanderLine, ThermalSZ, FreeFree
+from .models import *
 
 def build_expansion_matrix(sed_components):
     """
@@ -67,7 +67,12 @@ def predict_pca_components(A, X, S, sigma=1.0, return_transform=False):
 def generate_me_basis(
         order_basis, freqs,
         dust_configs=None,
-        synch_terms=None, A_s_map=None, beta_s_map=None, nu_s=None,
+        synch_terms=None, 
+        synch_model='powerlaw',     # Options: 'powerlaw', 'curvature', 'broken_powerlaw', 'galprop'
+        A_s_map=None, beta_s_map=None, nu_s=None,
+        c_s_map=None,nu_c_s=None,
+        delta_s_map=None, nu_break_s=None, 
+        alpha_shift=1.0,
         cmb_terms=None, cmb_map=None,
         uds_conv=1, uds_conv_cmb=1, 
         ff_terms=None, ff_model='powerlaw', A_ff_map=None, 
@@ -111,13 +116,49 @@ def generate_me_basis(
             }
 
     if synch_terms: 
-        synch = PowLaw(
-            name='s',
-            A_map=A_s_map, 
-            beta_map=beta_s_map, 
-            nu0=nu_s, 
-            uds_conv=uds_conv
-        )
+        # Select the appropriate synchrotron physics model
+        if synch_model == 'powerlaw':
+            synch = PowLaw(
+                name='s',
+                A_map=A_s_map, 
+                beta_map=beta_s_map, 
+                nu0=nu_s, 
+                uds_conv=uds_conv
+            )
+        elif synch_model == 'curvature':
+            synch = PowLawCurvature(
+                name='s',
+                A_map=A_s_map,
+                beta_map=beta_s_map,
+                c_map=c_s_map,
+                nu0=nu_s,
+                nu_c=nu_c_s,
+                uds_conv=uds_conv
+            )
+        elif synch_model == 'broken_powerlaw':
+            synch = BrokenPowerLaw(
+                name='s',
+                A_map=A_s_map,
+                beta_map=beta_s_map,
+                delta_map=delta_s_map,
+                nu0=nu_s,
+                nu_break=nu_break_s,
+                uds_conv=uds_conv
+            )
+        elif synch_model == 'galprop':
+            synch = SynchrotronGalprop(
+                name='s',
+                A_map=A_s_map,
+                nu0=nu_s,
+                uds_conv=uds_conv,
+                alpha_shift=alpha_shift,
+            )
+        else:
+            raise ValueError(
+                f"Unknown synch_model: '{synch_model}'. \
+                Available options: 'powerlaw', 'curvature', 'broken_powerlaw', 'galprop'."
+            )
+
 
         synch_comps, synch_labels = synch.get_expansion(freqs, terms=synch_terms)
         synch_maps = synch.get_coefficient_maps(terms=synch_terms)

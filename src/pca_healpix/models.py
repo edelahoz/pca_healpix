@@ -4,6 +4,8 @@ import urllib.request
 import numpy as np
 import scipy.constants as cte
 from scipy.interpolate import interp1d
+from astropy.io import fits
+from pathlib import Path
 
 # =====================================================================
 # Helper Functions for Physical SEDs
@@ -112,6 +114,39 @@ def get_freefree_sed(freqs, T_e, uds_conv=1.0):
     
     # 4. Apply unit conversion (K_RJ -> Target Intensity Unit)
     return temperature_brightness_rj * uds_conv
+
+# --- Synchrotron Specific Helpers ---
+def get_galprop_template(
+        filename="COM_CompMap_Synchrotron-commander_0256_R2.00.fits", 
+        alpha_shift=0.26, 
+        path_file=None,
+        **_
+    ):
+    if path_file is not None:
+        file_path = Path(path_file) / filename
+    else:
+        file_path = Path(__file__).parent / filename
+
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"Error: {file_path} not found.")
+    
+    with fits.open(file_path) as hdul:
+        nu_data_ghz = hdul[2].data['NU']  
+        I_data = hdul[2].data['I']
+        
+    interp_func = interp1d(np.log10(nu_data_ghz), np.log10(I_data), 
+                           kind='linear', fill_value='extrapolate')
+    
+    def fs(freq_ghz):
+        return 10**(interp_func(np.log10(freq_ghz)))
+    
+    nu_shifted = nu_data_ghz * alpha_shift
+    log_I = np.log(I_data)
+    log_nu = np.log(nu_shifted)
+    
+    local_beta = np.gradient(log_I, log_nu) - 2.0
+    
+    return fs, nu_data_ghz, I_data, (nu_shifted, local_beta)
 
 
 # =====================================================================
@@ -320,6 +355,196 @@ class PowLaw(MomentExpansionSED):
             coeff[n * 'b'] = self.A_map * d_b ** n / math.factorial(n)
 
         return coeff
+
+
+class PowLawCurvature(MomentExpansionSED):
+    """
+    Power law emission model with spectral curvature (log-parabola).
+    Expanded with respect to spectral index (beta) and curvature (c).
+    """
+    N_DEV_MAX = 2
+    
+    def __init__(self, name='synch_curv', A_map=None, beta_map=None, c_map=None, 
+                 nu0=None, nu_c=23.0, uds_conv=1.0):
+        super().__init__(name, uds_conv=uds_conv)
+        assert A_map is not None, "A_map is required"
+        assert beta_map is not None, "beta_map is required"
+        assert c_map is not None, "c_map is required"
+        assert nu0 is not None, "nu0 is required"
+        
+        self.A_map = A_map
+        self.beta_map = beta_map
+        self.c_map = c_map
+        
+        self.beta = np.mean(beta_map)
+        self.c = np.mean(c_map)
+        
+        self.nu0 = nu0
+        self.nu_c = nu_c
+
+    def _compute_terms(self, freqs, n_dev=0):
+        freqs = np.asarray(freqs)
+        
+        log_freq_ratio = np.log(freqs / self.nu0)
+        log_curvature = np.log(freqs / self.nu_c)
+        
+        effective_beta = self.beta + self.c * log_curvature
+        S_0 = ((freqs / self.nu0) ** effective_beta) * self.uds_conv
+        
+        terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
+        
+        if n_dev >= 1:
+            S_beta = S_0 * log_freq_ratio
+            terms['b'] = (S_beta, rf"$S_{{{self.name}, \beta}}$")
+            
+            S_c = S_0 * log_curvature * log_freq_ratio
+            terms['c'] = (S_c, rf"$S_{{{self.name}, c}}$")
+            
+        if n_dev >= 2:
+            terms['bb'] = (S_beta * log_freq_ratio, rf"$S_{{{self.name}, \beta\beta}}$")
+            terms['cc'] = (S_c * log_curvature * log_freq_ratio, rf"$S_{{{self.name}, cc}}$")
+            terms['bc'] = (S_beta * log_curvature * log_freq_ratio, rf"$S_{{{self.name}, \beta c}}$")
+
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=0):
+        delta_beta = self.beta_map - self.beta
+        delta_c = self.c_map - self.c
+        
+        maps = {'0': self.A_map}
+        
+        if n_dev >= 1:
+            maps['b'] = self.A_map * delta_beta
+            maps['c'] = self.A_map * delta_c
+            
+        if n_dev >= 2:
+            maps['bb'] = self.A_map * (delta_beta**2) / 2.0
+            maps['cc'] = self.A_map * (delta_c**2) / 2.0
+            maps['bc'] = self.A_map * (delta_beta * delta_c) 
+
+        return maps
+
+
+class BrokenPowerLaw(MomentExpansionSED):
+    N_DEV_MAX = 2
+    
+    def __init__(self, name='synch_bpl', A_map=None, beta_map=None, delta_map=None, 
+                 nu0=None, nu_break=None, uds_conv=1.0):
+        super().__init__(name, uds_conv=uds_conv)
+        assert A_map is not None, "A_map is required"
+        assert beta_map is not None, "beta_map is required"
+        assert delta_map is not None, "delta_map is required"
+        assert nu0 is not None, "nu0 is required"
+        assert nu_break is not None, "nu_break is required"
+        
+        self.A_map = A_map
+        self.beta_map = beta_map
+        self.delta_map = delta_map  # This is the 'delta_index' from your code
+        
+        self.beta_0 = np.mean(beta_map) if beta_map is not None else None
+        self.delta_0 = np.mean(delta_map) if delta_map is not None else None
+        
+        self.nu0 = nu0
+        self.nu_break = nu_break
+
+    def _compute_terms(self, freqs, n_dev=0):
+        freqs = np.asarray(freqs)
+        
+        S_0 = np.zeros_like(freqs, dtype=float)
+        log_factor_beta = np.zeros_like(freqs, dtype=float)
+        log_factor_delta = np.zeros_like(freqs, dtype=float)
+        
+        # Mask for frequencies below and above the break
+        low_mask = freqs < self.nu_break
+        high_mask = freqs >= self.nu_break
+        
+        # --- Case 1: Frequencies below the break ---
+        low_freqs = freqs[low_mask]
+        if len(low_freqs) > 0:
+            S_0[low_mask] = (low_freqs / self.nu0) ** (self.beta_0 + self.delta_0)
+            
+            log_ratio_low = np.log(low_freqs / self.nu0)
+            log_factor_beta[low_mask] = log_ratio_low
+            log_factor_delta[low_mask] = log_ratio_low
+
+        # --- Case 2: Frequencies above the break ---
+        high_freqs = freqs[high_mask]
+        if len(high_freqs) > 0:
+            flux_at_break = (self.nu_break / self.nu0) ** (self.beta_0 + self.delta_0)
+            S_0[high_mask] = flux_at_break * ((high_freqs / self.nu_break) ** self.beta_0)
+            
+            log_factor_beta[high_mask] = np.log(high_freqs / self.nu0)
+            log_factor_delta[high_mask] = np.log(self.nu_break / self.nu0)
+            
+        # Apply unit conversions
+        S_0 *= self.uds_conv
+        terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
+        
+
+        if n_dev >= 1:
+            S_beta = S_0 * log_factor_beta
+            terms['b'] = (S_beta, rf"$S_{{{self.name}, \beta}}$")
+            
+            S_delta = S_0 * log_factor_delta
+            terms['d'] = (S_delta, rf"$S_{{{self.name}, \delta}}$")
+            
+        if n_dev >= 2:
+            terms['bb'] = (S_beta * log_factor_beta, rf"$S_{{{self.name}, \beta\beta}}$")
+            terms['dd'] = (S_delta * log_factor_delta, rf"$S_{{{self.name}, \delta\delta}}$")
+            terms['bd'] = (S_beta * log_factor_delta, rf"$S_{{{self.name}, \beta\delta}}$")
+
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=0):
+        diff_beta = self.beta_map - self.beta_0
+        diff_delta = self.delta_map - self.delta_0
+        
+        maps = {'0': self.A_map}
+        
+        if n_dev >= 1:
+            maps['b'] = self.A_map * diff_beta
+            maps['d'] = self.A_map * diff_delta
+            
+        if n_dev >= 2:
+            maps['bb'] = self.A_map * (diff_beta**2) / 2.0
+            maps['dd'] = self.A_map * (diff_delta**2) / 2.0
+            maps['bd'] = self.A_map * (diff_beta * diff_delta)
+
+        return maps
+
+class SynchrotronGalprop(MomentExpansionSED):
+    N_DEV_MAX = 0
+    
+    def __init__(self, name='synch_galprop', A_map=None, nu0=None, 
+                 alpha_shift=1.0, uds_conv=1.0, **kwargs):
+        super().__init__(name, uds_conv=uds_conv)
+        assert A_map is not None, "A_map is required"
+        
+        self.A_map = A_map
+
+        fs_func, _, _, _ = get_galprop_template(alpha_shift=alpha_shift, **kwargs)
+        self.fs_func = fs_func
+
+        self.nu0 = nu0
+        self.alpha_shift = alpha_shift
+
+    def _compute_terms(self, freqs, n_dev=0):
+        freqs = np.asarray(freqs)
+        
+        fs_target = self.fs_func(freqs / self.alpha_shift)
+        fs_ref = self.fs_func(self.nu0 / self.alpha_shift)
+        
+        factor_1 = (self.nu0 / freqs) ** 2
+        factor_2 = fs_target / fs_ref
+        
+        S_0 = factor_1 * factor_2 * self.uds_conv
+        
+        terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=0):
+        maps = {'0': self.A_map}
+        return maps
     
 class CMBAnisotropies(MomentExpansionSED):
     """Blackbody Model and its moment expansions."""

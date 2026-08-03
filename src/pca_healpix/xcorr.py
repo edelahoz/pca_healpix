@@ -12,7 +12,7 @@ import numpy as np
 import healpy as hp
 from pathlib import Path
 import warnings
-
+from scipy.stats import spearmanr
 import pysm3
 import pysm3.units as u
 
@@ -496,7 +496,7 @@ class MapXCorr:
     residual maps, or difference maps) with astrophysical foreground templates.
     """
     
-    def __init__(self, component_maps: np.ndarray, mask: np.ndarray = None):
+    def __init__(self, component_maps: np.ndarray, mask: np.ndarray = None, comp_names=None):
         """
         Initialize cross-correlation analyzer.
         
@@ -520,6 +520,7 @@ class MapXCorr:
 
         self.mask = mask
         self.templates = []
+        self.comp_names = comp_names
         
     def add_template(
         self, 
@@ -564,36 +565,46 @@ class MapXCorr:
             Correlation coefficient
         """
         # Extract component map
-        comp_map = self.component_maps[:, component_idx]
-        
-        # Handle polarization if template has it
+        component_map = self.component_maps[:, component_idx]
+    
+        # Handle polarization:
         if template.map_data.ndim == 2:
-            # Use intensity (Stokes I) only
             template_map = template.map_data[0]
         else:
             template_map = template.map_data
         
-        # Apply mask
-        combined_mask = self.mask.copy()
+        # Construct the valid-pixel mask
+        combined_valid_pixels = self.mask.astype(bool).copy()
+        
         if template.mask is not None:
-            combined_mask = combined_mask * template.mask 
+            combined_valid_pixels &= template.mask.astype(bool)
+            
+        # Exclude hp.UNSEEN pixels from both maps.
+        combined_valid_pixels &= (component_map != hp.UNSEEN)
+        combined_valid_pixels &= (template_map != hp.UNSEEN)
+
+        # Exclude NaN values
+        combined_valid_pixels &= ~np.isnan(component_map)
+        combined_valid_pixels &= ~np.isnan(template_map)
         
-        comp_masked = comp_map[combined_mask == 1]
-        template_masked = template_map[combined_mask == 1]
+        valid_component_pixels = component_map[combined_valid_pixels]
+        valid_template_pixels = template_map[combined_valid_pixels]
         
-        # Remove mean to correlate physical fluctuations
-        comp_masked = comp_masked - np.mean(comp_masked)
-        template_masked = template_masked - np.mean(template_masked)
+        if len(valid_component_pixels) == 0:
+            return np.nan
         
+        component_fluctuations = valid_component_pixels - np.mean(valid_component_pixels)
+        template_fluctuations = valid_template_pixels - np.mean(valid_template_pixels)
+        
+        # Compute the correlation coefficient
         if method == 'pearson':
-            correlation = np.corrcoef(comp_masked, template_masked)[0, 1]
+            correlation = np.corrcoef(component_fluctuations, template_fluctuations)[0, 1]
         elif method == 'spearman':
-            from scipy.stats import spearmanr
-            correlation = spearmanr(comp_masked, template_masked)[0]
+            correlation = spearmanr(component_fluctuations, template_fluctuations)[0]
         else:
-            raise ValueError(f"Unknown method: {method}")
+            raise ValueError(f"Unknown correlation method: '{method}'. Expected 'pearson' or 'spearman'.")
         
-        return correlation
+        return float(correlation)
     
     def compute_angular_power_spectrum(
         self,
@@ -681,13 +692,20 @@ class MapXCorr:
         
         # Initialize correlation matrix
         corr_matrix = np.zeros((n_components, n_templates))
-        
+
         # Component and template names
+        
         if idx_exclude is not None:
-            comp_names = [f"Comp_{i+1}" for i in range(n_components + 1) if (idx_exclude != i)]
+            if self.comp_names is None:
+                comp_names = [f"Comp_{i+1}" for i in range(n_components + 1) if (idx_exclude != i)]
+            else:
+                comp_names = [name for i, name in enumerate(self.comp_names) if (idx_exclude != i)]
             indices = np.delete(np.arange(n_components + 1), idx_exclude)
         else:
-            comp_names = [f"Comp_{i+1}" for i in range(n_components)]
+            if self.comp_names is None:
+                comp_names = [f"Comp_{i+1}" for i in range(n_components)]
+            else:
+                comp_names = self.comp_names
             indices = np.arange(n_components)
             
         template_names = [t.name for t in self.templates]
@@ -737,6 +755,10 @@ class MapXCorr:
         vmin: float = -1,
         vmax: float = 1,
         save_path: str = None,
+        title='',
+        ylabel='Components',
+        xlabel='Templates',
+        xlab_rot=45,
     ):
         """Plot correlation matrix as a heatmap."""
         import matplotlib.pyplot as plt
@@ -749,7 +771,7 @@ class MapXCorr:
         # Set ticks
         ax.set_xticks(np.arange(len(result.template_names)))
         ax.set_yticks(np.arange(len(result.component_names)))
-        ax.set_xticklabels(result.template_names, rotation=45, ha='right')
+        ax.set_xticklabels(result.template_names, rotation=xlab_rot, ha='right')
         ax.set_yticklabels(result.component_names)
         
         # Add colorbar
@@ -762,9 +784,9 @@ class MapXCorr:
                 text = ax.text(j, i, f'{result.correlation_matrix[i, j]:.2f}',
                              ha='center', va='center', color='black', fontsize=12)
         
-        ax.set_title('Cross correlation: Spatial Components vs Templates')
-        ax.set_xlabel('Templates')
-        ax.set_ylabel('Spatial Components')
+        ax.set_title(title)
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
         
         plt.tight_layout()
         
@@ -821,3 +843,122 @@ class MapXCorr:
                 print(f"{save_path} not found. Skipping saving plot.")
         
         return fig, ax
+
+    def compute_gnomonic_correlations(
+        self,
+        region_name: str,
+        regions_dict: dict,
+        xsize: int = 400,
+        method: str = 'pearson',
+        n_components: int = None,
+        idx_exclude: int = None,
+    ) -> XCorrResult:
+        """
+        Compute correlations on the exact flat-sky square patch used by hp.gnomview.
+        """
+        import matplotlib.pyplot as plt
+        import warnings
+        
+        if region_name not in regions_dict:
+            raise KeyError(f"Region '{region_name}' not found.")
+            
+        region = regions_dict[region_name]
+        rot = (region["lon_deg"], region["lat_deg"], 0.0)
+        reso = region["patch_size_deg"] * 60.0 / xsize
+
+        # Determine components to use
+        if n_components is None:
+            n_components = self.component_maps.shape[1]
+            if idx_exclude is not None: 
+                n_components -= 1 
+
+        if idx_exclude is not None:
+            comp_names = [name for i, name in enumerate(self.comp_names) if (idx_exclude != i)] if self.comp_names else [f"Comp_{i+1}" for i in range(n_components + 1) if (idx_exclude != i)]
+            indices = np.delete(np.arange(n_components + 1), idx_exclude)
+        else:
+            comp_names = self.comp_names if self.comp_names else [f"Comp_{i+1}" for i in range(n_components)]
+            indices = np.arange(n_components)
+            
+        template_names = [t.name for t in self.templates]
+
+        # Helper function to silently project a map using hp.gnomview
+        def _get_projected_map(spherical_map):
+            # Suppress healpy console outputs and plot popups
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                fig = plt.figure(figsize=(1, 1))
+                proj_map = hp.gnomview(
+                    spherical_map,
+                    rot=rot,
+                    xsize=xsize,
+                    ysize=xsize,
+                    reso=reso,
+                    return_projected_map=True,
+                    fig=fig.number,
+                    cbar=False, # Speed up rendering
+                    title=""
+                )
+                plt.close(fig)
+            return proj_map.flatten()
+
+        print(f"Projecting templates to flat sky for {region_name}...")
+        flat_templates = []
+        for t in self.templates:
+            t_map = t.map_data[0] if t.map_data.ndim == 2 else t.map_data
+            flat_templates.append(_get_projected_map(t_map))
+
+        print(f"Projecting components to flat sky for {region_name}...")
+        flat_components = []
+        for idx in indices:
+            c_map = self.component_maps[:, idx]
+            flat_components.append(_get_projected_map(c_map))
+
+        # Initialize correlation matrix
+        n_templates = len(self.templates)
+        corr_matrix = np.zeros((len(indices), n_templates))
+        pixel_corrs = {}
+
+        # Compute correlations on the flattened 2D arrays
+        for i, comp_flat in enumerate(flat_components):
+            for j, temp_flat in enumerate(flat_templates):
+                
+                # Create validity mask for the 2D projected pixels
+                valid = ~np.isnan(comp_flat) & ~np.isnan(temp_flat)
+                valid &= ~np.isinf(comp_flat) & ~np.isinf(temp_flat)
+                
+                # In projected maps, hp.UNSEEN often gets interpolated to a tiny negative number 
+                # (like -1.6375e30), so we filter values below a safe threshold
+                valid &= (comp_flat > -1e29) & (temp_flat > -1e29)
+                
+                c_valid = comp_flat[valid]
+                t_valid = temp_flat[valid]
+                
+                if len(c_valid) < 2:
+                    corr = np.nan
+                else:
+                    c_fluc = c_valid - np.mean(c_valid)
+                    t_fluc = t_valid - np.mean(t_valid)
+                    
+                    if method == 'pearson':
+                        corr = np.corrcoef(c_fluc, t_fluc)[0, 1]
+                    else:
+                        from scipy.stats import spearmanr
+                        corr = spearmanr(c_fluc, t_fluc)[0]
+                        
+                corr_matrix[i, j] = float(corr)
+                pixel_corrs[f"{comp_names[i]}_{template_names[j]}"] = float(corr)
+
+        # Build and return the result object
+        result = XCorrResult(
+            correlation_matrix=corr_matrix,
+            component_names=comp_names,
+            template_names=template_names,
+            angular_power_spectra=None, # Not valid for tiny flat sky patches
+            pixel_correlations=pixel_corrs,
+            metadata={
+                'region': region_name,
+                'method': method,
+                'xsize': xsize
+            }
+        )
+        return result

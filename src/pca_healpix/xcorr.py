@@ -14,8 +14,7 @@ from pathlib import Path
 import warnings
 from scipy.stats import spearmanr
 import pysm3
-import pysm3.units as u
-
+import matplotlib.pyplot as plt
 
 @dataclass
 class ForegroundTemplate:
@@ -761,7 +760,6 @@ class MapXCorr:
         xlab_rot=45,
     ):
         """Plot correlation matrix as a heatmap."""
-        import matplotlib.pyplot as plt
         
         fig, ax = plt.subplots(figsize=figsize)
         
@@ -806,7 +804,6 @@ class MapXCorr:
         save_path: str = None
     ):
         """Plot angular power spectra for one spatial component vs all templates."""
-        import matplotlib.pyplot as plt
         
         if result.angular_power_spectra is None:
             raise ValueError("Angular power spectra not computed.")
@@ -846,8 +843,8 @@ class MapXCorr:
 
     def compute_gnomonic_correlations(
         self,
-        region_name: str,
-        regions_dict: dict,
+        lon, lat, patch_size_deg, 
+        region_name: str = "",
         xsize: int = 400,
         method: str = 'pearson',
         n_components: int = None,
@@ -856,15 +853,8 @@ class MapXCorr:
         """
         Compute correlations on the exact flat-sky square patch used by hp.gnomview.
         """
-        import matplotlib.pyplot as plt
-        import warnings
-        
-        if region_name not in regions_dict:
-            raise KeyError(f"Region '{region_name}' not found.")
-            
-        region = regions_dict[region_name]
-        rot = (region["lon_deg"], region["lat_deg"], 0.0)
-        reso = region["patch_size_deg"] * 60.0 / xsize
+        rot = (lon, lat, 0.0)
+        reso = patch_size_deg * 60.0 / xsize
 
         # Determine components to use
         if n_components is None:

@@ -84,7 +84,10 @@ def fit_pca(dataset: MapDataset, config: PCAConfig) -> MaskedPCAResult | Healpix
 
         final_masks_full = np.zeros((dataset.n_freq, dataset.n_pix), dtype=bool)
         if result_local.final_masks is not None:
-            final_masks_full[:, common_indices] = result_local.final_masks
+            if result_local.final_masks.shape  == final_masks_full.shape:
+                final_masks_full = result_local.final_masks
+            else:
+                final_masks_full[:, common_indices] = result_local.final_masks
 
         if result_local.S.ndim == 3:
             S_full = np.full((nc, dataset.n_freq, dataset.n_pix), np.nan, dtype=dtype)

@@ -15,6 +15,7 @@ import warnings
 from scipy.stats import spearmanr
 import pysm3
 import matplotlib.pyplot as plt
+from scipy.ndimage import uniform_filter1d
 
 @dataclass
 class ForegroundTemplate:
@@ -39,11 +40,11 @@ class ForegroundTemplate:
 @dataclass
 class XCorrResult:
     """Results from cross-correlation analysis."""
-    correlation_matrix: np.ndarray  # (n_components, n_templates)
     component_names: list[str]
     template_names: list[str]
-    angular_power_spectra: dict[str, np.ndarray] = None  # (comp, template) -> C_ell
-    pixel_correlations: dict[str, float] = None  # (comp, template) -> correlation
+    correlation_matrix: Optional[np.ndarray] = None
+    angular_power_spectra: dict[str, dict] = None 
+    pixel_correlations: dict[str, float] = None
     metadata: dict = None
     
     def __post_init__(self):
@@ -327,11 +328,12 @@ class ForegroundTemplateGenerator:
         pixwin: bool = True,
         mask: Optional[np.ndarray] = None,
         mask_threshold=0.9,
+        hdu=1,
     ) -> ForegroundTemplate:
         """Read a custom HEALPix map."""
         filepath = Path(filepath)
         
-        map_data = hp.read_map(str(filepath), field=field,)
+        map_data = hp.read_map(str(filepath), field=field, hdu=hdu)
         nside = hp.npix2nside(len(map_data))
         map_data[np.argwhere(np.isnan(map_data))[:,0]] = hp.UNSEEN
         if mask is not None:
@@ -520,6 +522,33 @@ class MapXCorr:
         self.mask = mask
         self.templates = []
         self.comp_names = comp_names
+
+    def _prepare_for_aps(self, map_data: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """
+        Prepares a map for spherical harmonic transformation.
+        """
+        prepared_map = np.copy(map_data)
+        
+        # Identify valid pixels (unmasked, seen, and not NaN)
+        valid_pixels = (mask == 1) & (map_data != hp.UNSEEN) & ~np.isnan(map_data)
+        
+        if not np.any(valid_pixels):
+            return np.zeros_like(map_data)
+            
+        # Remove monopole from the valid region
+        valid_mean = np.mean(map_data[valid_pixels])
+        prepared_map[valid_pixels] = map_data[valid_pixels] - valid_mean
+        
+        # Nullify invalid regions
+        prepared_map[~valid_pixels] = 0.0
+        
+        return prepared_map
+
+    def _apply_multipole_smoothing(self, spectrum: np.ndarray, nell_window: Optional[int]) -> np.ndarray:
+        """Applies a moving average to reduce variance in the power spectrum."""
+        if nell_window is None or nell_window < 2:
+            return spectrum
+        return uniform_filter1d(spectrum, size=nell_window, mode='nearest')
         
     def add_template(
         self, 
@@ -529,12 +558,7 @@ class MapXCorr:
         pixwin: bool = True
     ):
         """Add a foreground template for cross-correlation."""
-        # Using a standalone utility or assuming pre-matched nside for this implementation
-        # To strictly use the downgraded map logic, this should rely on a passed function
-        # or require template nside to already match.
         if template.nside != self.nside:
-            # We must import or use the logic from Generator to downgrade
-            # For simplicity, if they don't match, warn the user.
             warnings.warn("Template nside does not match component_maps nside. "
                           "Ensure templates are generated at the correct nside.")
         
@@ -609,10 +633,11 @@ class MapXCorr:
         self,
         component_idx: int,
         template: ForegroundTemplate,
-        lmax: int = None
-    ) -> tuple[np.ndarray, np.ndarray]:
+        lmax: int = None,
+        nell_window: int = None
+    ) -> dict:
         """
-        Compute cross-power spectrum C_ℓ between a component map and a template.
+        Compute cross-power spectrum C_ell and correlation coefficient r_ell.
         
         Parameters
         ----------
@@ -622,40 +647,65 @@ class MapXCorr:
             Foreground template
         lmax : int, optional
             Maximum multipole. Default: 3*nside - 1
+        nell_window : int, optional
+            Window size for smoothing the spectra before calculating r_ell
             
         Returns
         -------
-        ells : np.ndarray
-            Multipole moments
-        cl_cross : np.ndarray
-            Cross-power spectrum
+        dict
+            Dictionary containing ells, cl_cross, r_ell, and auto spectra.
         """
         if lmax is None:
             lmax = 3 * self.nside - 1
         
         # Extract maps
-        comp_map = self.component_maps[:, component_idx].copy()
+        comp_map = self.component_maps[:, component_idx]
+        temp_map = template.map_data[0] if template.map_data.ndim == 2 else template.map_data
         
-        if template.map_data.ndim == 2:
-            template_map = template.map_data[0].copy()
-        else:
-            template_map = template.map_data.copy()
+        # Combine component mask with template mask
+        combined_mask = self.mask.copy()
+        if template.mask is not None:
+            combined_mask &= template.mask.astype(bool)
+            
+        # Clean maps for spherical harmonics
+        comp_clean = self._prepare_for_aps(comp_map, combined_mask)
+        temp_clean = self._prepare_for_aps(temp_map, combined_mask)
         
-        # Apply mask by setting masked pixels to UNSEEN
-        comp_map[~self.mask] = hp.UNSEEN
-        template_map[~self.mask] = hp.UNSEEN
+        # Compute raw power spectra
+        cl_auto_comp = hp.anafast(comp_clean, lmax=lmax)
+        cl_auto_temp = hp.anafast(temp_clean, lmax=lmax)
+        cl_cross = hp.anafast(comp_clean, map2=temp_clean, lmax=lmax)
         
-        # Compute cross-power spectrum
-        cl_cross = hp.anafast(comp_map, template_map, lmax=lmax)
         ells = np.arange(len(cl_cross))
         
-        return ells, cl_cross
+        # Smooth the physical variance (spectra) to reduce noise
+        cl_auto_comp_sm = self._apply_multipole_smoothing(cl_auto_comp, nell_window)
+        cl_auto_temp_sm = self._apply_multipole_smoothing(cl_auto_temp, nell_window)
+        cl_cross_sm = self._apply_multipole_smoothing(cl_cross, nell_window)
+        
+        # Calculate scale-dependent correlation coefficient r_ℓ
+        r_ell = np.zeros_like(cl_cross_sm)
+        valid_power = (cl_auto_comp_sm > 0) & (cl_auto_temp_sm > 0)
+        
+        r_ell[valid_power] = cl_cross_sm[valid_power] / np.sqrt(
+            cl_auto_comp_sm[valid_power] * cl_auto_temp_sm[valid_power]
+        )
+        
+        return {
+            'ells': ells,
+            'cl_cross': cl_cross_sm,
+            'r_ell': r_ell,
+            'cl_auto_comp': cl_auto_comp_sm,
+            'cl_auto_temp': cl_auto_temp_sm
+        }
     
     def compute_all_correlations(
         self,
         n_components: int = None,
+        include_pixel_correlations: bool = True, 
         include_angular_ps: bool = True,
         lmax: int = None,
+        nell_window: int = None,
         method: str = 'pearson',
         idx_exclude: Optional[int] = None,
     ) -> XCorrResult:
@@ -689,11 +739,10 @@ class MapXCorr:
         if n_templates == 0:
             raise ValueError("No templates added. Use add_template() first.")
         
-        # Initialize correlation matrix
-        corr_matrix = np.zeros((n_components, n_templates))
+        
+
 
         # Component and template names
-        
         if idx_exclude is not None:
             if self.comp_names is None:
                 comp_names = [f"Comp_{i+1}" for i in range(n_components + 1) if (idx_exclude != i)]
@@ -710,23 +759,27 @@ class MapXCorr:
         template_names = [t.name for t in self.templates]
 
         # Compute pixel correlations
+        # Initialize correlation matrix
+        corr_matrix = None
         pixel_corrs = {}
-        for row_i, comp_index in enumerate(indices): 
-            for j, template in enumerate(self.templates):
-                corr = self.compute_pixel_correlation(comp_index, template, method=method)
-                corr_matrix[row_i, j] = corr
-                pixel_corrs[f"{comp_names[row_i]}_{template_names[j]}"] = corr
+        if include_pixel_correlations:
+            corr_matrix = np.zeros((len(indices), n_templates)) 
+            for row_i, comp_index in enumerate(indices): 
+                for j, template in enumerate(self.templates):
+                    corr = self.compute_pixel_correlation(comp_index, template, method=method)
+                    corr_matrix[row_i, j] = corr
+                    pixel_corrs[f"{comp_names[row_i]}_{template_names[j]}"] = corr
         
         # Compute angular power spectra
         angular_ps = {}
         if include_angular_ps:
             for row_i, comp_index in enumerate(indices):
                 for j, template in enumerate(self.templates):
-                    ells, cl = self.compute_angular_power_spectrum(comp_index, template, lmax=lmax)
-                    angular_ps[f"{comp_names[row_i]}_{template_names[j]}"] = {
-                        'ells': ells,
-                        'cl': cl
-                    }
+                    # Store the complete dictionary returned by the updated method
+                    aps_results = self.compute_angular_power_spectrum(
+                        comp_index, template, lmax=lmax, nell_window=nell_window
+                    )
+                    angular_ps[f"{comp_names[row_i]}_{template_names[j]}"] = aps_results
         
         result = XCorrResult(
             correlation_matrix=corr_matrix,
@@ -739,6 +792,7 @@ class MapXCorr:
                 'n_templates': n_templates,
                 'method': method,
                 'lmax': lmax,
+                'nell_window': nell_window, # ADDED THIS
                 'n_masked_pixels': np.sum(~self.mask),
                 'n_total_pixels': len(self.mask)
             }
@@ -952,3 +1006,143 @@ class MapXCorr:
             }
         )
         return result
+
+    def plot_aps_correlation_coefficient(
+        self,
+        result: XCorrResult,
+        component_idx: int,
+        figsize: tuple = (10, 6),
+        save_path: str = None
+    ):
+        """Plot the scale-dependent correlation coefficient (r_ell) vs templates."""
+        
+        if result.angular_power_spectra is None:
+            raise ValueError("Angular power spectra not computed. Set include_angular_ps=True.")
+            
+        fig, ax = plt.subplots(figsize=figsize)
+        comp_name = result.component_names[component_idx]
+        
+        # Zero-correlation baseline
+        ax.axhline(y=0.0, color='black', linestyle='--', linewidth=1.5, alpha=0.7)
+        
+        for template_name in result.template_names:
+            key = f"{comp_name}_{template_name}"
+            if key in result.angular_power_spectra:
+                ps_data = result.angular_power_spectra[key]
+                
+                # Plot r_ell
+                ax.plot(ps_data['ells'], ps_data['r_ell'], label=template_name, linewidth=1.5)
+        
+        ax.set_xlabel(r'Multipole $\ell$', fontsize=12)
+        ax.set_ylabel(r'Correlation Coefficient $r_\ell$', fontsize=12)
+        
+        title = f'Harmonic Cross-Correlation ($r_\ell$): {comp_name} vs Templates'
+        if result.metadata.get('nell_window'):
+            title += f"\n(Smoothed with $\Delta\ell = {result.metadata['nell_window']}$)"
+        ax.set_title(title, fontsize=14)
+        
+        # r_ℓ is mathematically bounded between -1 and +1
+        ax.set_ylim(-1.1, 1.1)
+        ax.legend(loc='best', frameon=False, fontsize=10)
+        ax.grid(True, alpha=0.3, linestyle=':')
+        
+        plt.tight_layout()
+        
+        if save_path:
+            try:
+                plt.savefig(save_path, dpi=300, bbox_inches='tight')
+            except FileNotFoundError:
+                print(f"{save_path} not found. Skipping saving plot.")
+        
+        return fig, ax
+
+    def plot_aps_correlation_grid(
+        self,
+        result: XCorrResult,
+        ncols: int = 3,
+        figsize: tuple = (16, 12),
+        save_path: str = None,
+        legend_cols: int = None,
+        n_comps: int = None,
+        title: str = None,
+    ):
+        """
+        Plots the scale-dependent correlation coefficient (r_ell) for all components 
+        or n_comps if not None vs. physical templates in a grid of subplots.
+        """
+        if result.angular_power_spectra is None:
+            raise ValueError("Angular power spectra not computed. Set include_angular_ps=True.")
+
+        if n_comps is None: n_comps = len(result.component_names)
+        nrows = int(np.ceil(n_comps / ncols))
+        
+        if nrows == 0: 
+            nrows = 1
+            
+
+        fig, axes = plt.subplots(nrows=nrows, ncols=ncols, figsize=figsize, sharex=True, sharey=True)
+        
+        if n_comps == 1:
+            axes_flat = [axes]
+        elif nrows == 1 or ncols == 1:
+            axes_flat = axes.flatten()
+        else:
+            axes_flat = axes.flat
+            
+        if title is None:
+            title_str = 'Harmonic Space Cross-Correlation ($r_\ell$): Components vs. Templates'
+            nell_window = result.metadata.get('nell_window')
+            if nell_window is not None and nell_window > 1:
+                title_str += f'\n(Smoothed with $\Delta\ell = {nell_window}$)'
+        else:
+            title_str = title
+            
+        fig.suptitle(title_str, fontsize=16, y=0.97)
+        
+        for i in range(nrows * ncols):
+            ax = axes_flat[i]
+            
+            # Remove the empty axes
+            if i >= n_comps:
+                fig.delaxes(ax)
+                continue
+                
+            comp_name = result.component_names[i]
+            
+            ax.axhline(y=0.0, color='black', linestyle='--', linewidth=1.2, alpha=0.6)
+            
+            for template_name in result.template_names:
+                key = f"{comp_name}_{template_name}"
+                if key in result.angular_power_spectra:
+                    ps_data = result.angular_power_spectra[key]
+                    ax.plot(ps_data['ells'], ps_data['r_ell'], linewidth=1.5, label=template_name, alpha=0.8)
+                    
+            ax.set_title(comp_name, fontsize=12)
+            ax.grid(True, alpha=0.3, linestyle=':')
+            ax.set_ylim(-1.1, 1.1)
+            
+            if i % ncols == 0:
+                ax.set_ylabel(r'Correlation Coefficient, $r_\ell$', fontsize=11)
+                
+            if (i + ncols) >= n_comps:
+                ax.set_xlabel(r'Multipole, $\ell$', fontsize=11)
+
+        # Unified legend 
+        handles, labels = axes_flat[0].get_legend_handles_labels()
+
+        if legend_cols is None:
+            legend_cols = min(len(result.template_names), 6)
+        
+        fig.legend(handles, labels, loc='upper center', bbox_to_anchor=(0.5, 0.94), 
+                   ncol=legend_cols, fontsize=12, frameon=False)
+                   
+        plt.tight_layout(rect=[0, 0, 1, 0.92])
+        plt.subplots_adjust(hspace=0.2, wspace=0.1)
+        
+        if save_path:
+            try:
+                plt.savefig(save_path, dpi=300, bbox_inches='tight')
+            except FileNotFoundError:
+                print(f"{save_path} not found. Skipping saving plot.")
+                
+        return fig, axes

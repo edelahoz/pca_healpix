@@ -652,6 +652,9 @@ def plot_map_prediction_residuals(
         m_pred = maps_pred[idx]
         residual = m_true - m_pred
         
+        unseen_mask = (m_true == hp.UNSEEN) | (m_pred == hp.UNSEEN)
+        residual[unseen_mask] = hp.UNSEEN
+        
         # 1. True Map
         plt.axes(axes[idx, 0])
         hp.mollview(m_true, title=labels_true[idx], hold=True, norm=norm, cmap=cmap, cbar=True)

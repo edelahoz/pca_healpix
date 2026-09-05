@@ -563,21 +563,25 @@ class CMBAnisotropies(MomentExpansionSED):
 
         if n_dev >= 1:
             x = cte.h * freqs * 1e9 / (cte.k * self.T_CMB)
-            f_x = x * np.exp(x) / np.expm1(x)
+            # x e^x / (e^x -1) = - x / (e^{-x}-1)
+            f_x = -x  / (np.expm1(-x))
             
             # First derivative w.r.t T (Standard CMB Anisotropy SED)
             S_T = (S_0 / self.T_CMB) * f_x
             terms['T'] = (S_T, rf"$S_{{{self.name},T}}$")
 
         if n_dev >= 2:
-            g_x = f_x * (1 - (x / np.expm1(x)))
+            # x / (e^x - 1) = -x * e^{-x} / (e^{-x}-1)
+            x_over_expm1 = - x * np.exp(-x) / np.expm1(-x)
+
+            g_x = f_x * (1 - x_over_expm1)
             
             # Second derivative w.r.t T
             S_TT = (S_T / self.T_CMB) * f_x - (S_T / self.T_CMB) - (S_0 / self.T_CMB**2) * g_x
             terms['TT'] = (S_TT, rf"$S_{{{self.name},T^2}}$")
             
         if n_dev >= 3:
-            h_x = x * g_x * (1 - x / np.expm1(x))
+            h_x = x * g_x * (1 - x_over_expm1)
             
             # Third derivative w.r.t T
             S_TTT = (S_TT / self.T_CMB) * f_x - (2 * S_TT / self.T_CMB) - (S_T / self.T_CMB**2) * g_x \
@@ -792,17 +796,19 @@ class ThermalSZ(MomentExpansionSED):
         # x = h*nu / k*T
         x = (cte.h * freqs_hz) / (cte.k * self.T_CMB)
         
-        # 1. Dimensionless tSZ shape (Delta T / T)
-        coth_half_x = (np.exp(x) + 1.0) / np.expm1(x)
+        # Dimensionless tSZ shape (Delta T / T)
+        # coth(x/2) = (e^x + 1) / (e^x - 1) = (1 + e^{-x}) / (1 - e^{-x}))
+        coth_half_x = -(1 + np.exp(-x)) / np.expm1(-x)
         spectral_dependence = (x * coth_half_x - 4.0)
         
-        # 2. CMB Intensity and its temperature derivative shape
-        B_nu = planck_f(freqs_ghz, self.T_CMB)   # Base CMB Intensity (SI)
-        f_x = x * np.exp(x) / np.expm1(x)        # Derivative shape factor
+        # Factors for CMB Intensity temperature derivative shape
+        B_nu = planck_f(freqs_ghz, self.T_CMB) 
+        # x e^x / (e^x -1) = - x / (e^{-x}-1)
+        f_x = -x  / (np.expm1(-x)) 
+      
         
-        # 3. Final physical SED
+        # SED
         # Delta_I = y * (Delta T / T) * (T * dB_nu/dT)
-        # S_0 represents the SED per unit y.
         S_0 = spectral_dependence * (B_nu * f_x) * self.uds_conv
         
         terms = {'0': (S_0, rf"$S_{{{self.name}}}$")}
@@ -815,3 +821,131 @@ class ThermalSZ(MomentExpansionSED):
         """
         coeff = {'0': self.y_map}
         return coeff
+
+
+class TemplatePCA(MomentExpansionSED):
+    """
+    Data-driven emission model based on multi-frequency templates.
+    
+    Decomposes the data matrix D (N_pix, N_freqs) such that D = M @ S.
+    - S (eigenvectors) represent the SED and its moment expansion derivatives.
+    - M (amplitudes) represent the spatial coefficient maps.
+    
+    If evaluated at frequencies other than the template_freqs, the SED is 
+    linearly interpolated. Frequencies outside the template bounds evaluate to 0.
+    """
+    
+    def __init__(self, name='template_pca', template_freqs=None, templates=None, 
+                 M=None, S=None, uds_conv=1.0):
+        super().__init__(name, uds_conv=uds_conv)
+        
+        if template_freqs is None:
+            raise ValueError("Must provide 'template_freqs' corresponding to the template/S columns.")
+        self.template_freqs = np.asarray(template_freqs)
+
+        if M is not None and S is not None:
+            self.M = np.asarray(M)  # (N_pix, N_components)
+            self.S = np.asarray(S)  # (N_components, N_freqs)
+            self.N_DEV_MAX = self.S.shape[0] - 1
+            
+        elif templates is not None:
+            D = np.asarray(templates).T # (N_pix, N_freqs)
+            
+            # SVD: D = U @ diag(s) @ Vh
+            U, s_vals, Vh = np.linalg.svd(D, full_matrices=False)
+            
+            # Eigenvectors 
+            self.S = Vh # (N_components, N_freqs)
+            
+            # M: PCA component maps 
+            self.M = U * s_vals # (N_pix, N_components)
+            self.N_DEV_MAX = self.S.shape[0] - 1
+            
+        else:
+            raise ValueError("Must provide either 'templates' OR both 'M' and 'S'.")
+            
+        if self.template_freqs.shape[0] != self.S.shape[1]:
+            raise ValueError(
+                f"Length of template_freqs ({self.template_freqs.shape[0]}) must match "
+                f"the number of frequency columns in templates/S ({self.S.shape[1]})."
+            )
+        
+        # Enforce physical positivity on the dominant (0th) spectral component.
+        if np.sum(self.S[0]) < 0:
+            self.S[0] *= -1.0
+            self.M[:, 0] *= -1.0
+
+    def _compute_terms(self, freqs, n_dev=0):
+        freqs = np.asarray(freqs)
+        terms = {}
+                
+        S_interp = np.zeros((n_dev + 1, len(freqs))) # (n_dev + 1, len(freqs))
+        
+        # Interpolate each eigenvector to the requested frequencies
+        for i in range(n_dev + 1):
+            interp_func = interp1d(
+                self.template_freqs, 
+                self.S[i, :], 
+                kind='linear',       
+                bounds_error=False,  
+                fill_value=0.0       # Assume SED is 0 outside the bounds
+            )
+            S_interp[i, :] = interp_func(freqs)
+        
+        # SED (0th order moment / 1st Eigenvector)
+        terms['0'] = (S_interp[0] * self.uds_conv, rf"$S_{{{self.name}}}$")
+        
+        # Higher-order eigenvectors represent orthogonal spectral variations
+        for n in range(1, n_dev + 1):
+            key = f'p{n}'
+            terms[key] = (S_interp[n] * self.uds_conv, rf"$S_{{{self.name}, PCA_{n}}}$")
+            
+        return terms
+
+    def _compute_coefficient_maps(self, n_dev=0):
+        maps = {}
+        
+        # Base amplitude map (0th principal component map)
+        maps['0'] = self.M[:, 0]
+        
+        # Higher-order spatial variation maps
+        for n in range(1, n_dev + 1):
+            key = f'p{n}'
+            maps[key] = self.M[:, n]
+            
+        return maps
+
+class FixedTemplateSED(MomentExpansionSED):
+    """
+    Generic model for emission defined by a fixed SED and a spatial amplitude map.
+    """
+    N_DEV_MAX = 0
+    
+    def __init__(self, name, reference_freqs=None, reference_sed=None, 
+                 A_map=None, uds_conv=1.0):
+        super().__init__(name, uds_conv=uds_conv)
+        assert A_map is not None, f"A_map is required for {self.name}"
+        assert reference_freqs is not None, f"reference_freqs is required for {self.name}"
+        assert reference_sed is not None, f"reference_sed is required for {self.name}"
+        
+        self.A_map = A_map
+        self.reference_freqs = np.asarray(reference_freqs)
+        self.reference_sed = np.asarray(reference_sed)
+
+    def _compute_terms(self, freqs, n_dev=0):
+        freqs = np.asarray(freqs)
+        
+        # Interpolate the fixed SED to the requested frequencies
+        interp_func = interp1d(
+            self.reference_freqs, 
+            self.reference_sed, 
+            kind='linear', 
+            bounds_error=False, 
+            fill_value=0.0
+        )
+        S_0 = interp_func(freqs) * self.uds_conv
+        
+        return {'0': (S_0, rf"$S_{{{self.name}}}$")}
+
+    def _compute_coefficient_maps(self, n_dev=0):
+        return {'0': self.A_map}

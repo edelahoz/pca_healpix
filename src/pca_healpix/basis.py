@@ -1,4 +1,5 @@
 import numpy as np
+import healpy as hp
 from .models import *
 
 def build_expansion_matrix(sed_components):
@@ -34,33 +35,48 @@ def predict_pca_components(A, X, S, sigma=1.0, return_transform=False):
     
     Parameters:
         A (np.ndarray): Expansion matrix (N_freqs, N_components).
-        X (np.ndarray): Physical sky maps/coefficients.
+        X (np.ndarray): Physical sky maps/coefficients. Shape: (N_components, N_pixels).
         S (np.ndarray): PCA eigenvectors.
         sigma (float/array): Map weights or noise standard deviation.
         return_transform (bool): If True, returns the transformation tensor T.
+        
+    Returns:
+        M_pca (np.ndarray): PCA component maps, preserving hp.UNSEEN for masked pixels.
     """
+    unseen_pixel_mask = np.any(X == hp.UNSEEN, axis=0)
+    
+    X_safe = np.copy(X)
+    X_safe[:, unseen_pixel_mask] = 0.0
+
     if np.isscalar(sigma):
         sigma = np.full(A.shape[0], sigma)
         
     is_1d = isinstance(sigma, np.ndarray) and sigma.ndim == 1
     
     if not return_transform:
-        D_phys = A @ X
+        D_phys = A @ X_safe
         if is_1d:
-            D_norm = D_phys / sigma[:,np.newaxis]
+            D_norm = D_phys / sigma[:, np.newaxis]
         else:
             D_norm = D_phys / sigma
+            
         M_pca = S @ D_norm
+        M_pca[:, unseen_pixel_mask] = hp.UNSEEN
+        
         return M_pca
+        
     else:
         if is_1d:
             sigma_inv_diag = np.diag(1.0 / sigma)
             T = S @ sigma_inv_diag @ A
-            M_pca = T @ X
+            M_pca = T @ X_safe
         else:
             A_over_sigma = A[:, :, np.newaxis] / sigma[:, np.newaxis, :]
             T = np.einsum('cn, ncp -> c...p', S, A_over_sigma)
-            M_pca = np.einsum('cdp, dp -> cp', T, X)
+            M_pca = np.einsum('cdp, dp -> cp', T, X_safe)
+            
+        M_pca[:, unseen_pixel_mask] = hp.UNSEEN
+        
         return M_pca, T
     
 
@@ -87,6 +103,12 @@ def generate_me_basis(
         xline_terms=None, xline_map=None,
         uds_conv_ml=1, sum_lines=False,
         tsz_terms=None, y_map=None,
+        fsm_terms=None, fsm_templates=None, 
+        fsm_freqs=None, uds_conv_fsm=1,
+        pah_terms=None, pah_map=None, pah_sed=None, 
+        pah_freqs=None, uds_conv_pah=1,
+        zodi_terms=None, zodi_templates=None, 
+        zodi_freqs=None, uds_conv_zodi=1,
     ):
     D_COMPS = {}
     if dust_configs is not None:
@@ -407,6 +429,57 @@ def generate_me_basis(
             "comps": tsz_comps,
             "labels": tsz_labels,
             "maps": tsz_maps,
+        }
+
+    if fsm_terms and fsm_templates is not None:
+        fsm = TemplatePCA(
+            name='fsm',
+            templates=fsm_templates,  
+            template_freqs=fsm_freqs,
+            uds_conv=uds_conv_fsm
+        )
+
+        fsm_comps, fsm_labels = fsm.get_expansion(freqs, terms=fsm_terms)
+        fsm_maps = fsm.get_coefficient_maps(terms=fsm_terms)
+
+        D_COMPS["fsm"] = {
+            "comps": fsm_comps,
+            "labels": fsm_labels,
+            "maps": fsm_maps,
+        }
+    if zodi_terms and zodi_templates is not None:
+            zodi = TemplatePCA(
+                name='zodi',
+                templates=zodi_templates,  
+                template_freqs=zodi_freqs,
+                uds_conv=uds_conv_zodi,
+            )
+    
+            zodi_comps, zodi_labels = zodi.get_expansion(freqs, terms=zodi_terms)
+            zodi_maps = zodi.get_coefficient_maps(terms=zodi_terms)
+    
+            D_COMPS["zodi"] = {
+                "comps": zodi_comps,
+                "labels": zodi_labels,
+                "maps": zodi_maps,
+            }
+
+    if pah_terms and pah_sed is not None and pah_freqs is not None:
+        pah_model = FixedTemplateSED(
+            name='pah',
+            reference_freqs=pah_freqs,
+            reference_sed=pah_sed,
+            A_map=pah_map,
+            uds_conv=uds_conv_pah
+        )
+
+        pah_comps, pah_labels = pah_model.get_expansion(freqs, terms=pah_terms)
+        pah_maps = pah_model.get_coefficient_maps(terms=pah_terms)
+
+        D_COMPS["pah"] = {
+            "comps": pah_comps,
+            "labels": pah_labels,
+            "maps": pah_maps,
         }
 
 

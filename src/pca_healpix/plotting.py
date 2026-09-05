@@ -605,6 +605,7 @@ def plot_map_prediction_residuals(
     labels_pred=None, 
     cmap="coolwarm", 
     norm="hist", 
+    norm_diff="hist",
     figsize_per_comp=(15, 4),
     save_path=None
 ):
@@ -665,7 +666,7 @@ def plot_map_prediction_residuals(
         
         # 3. Residual
         plt.axes(axes[idx, 2])
-        hp.mollview(residual, title=r"$\Delta$ (True - Pred)", hold=True, norm=norm, cmap=cmap, cbar=True)
+        hp.mollview(residual, title=r"$\Delta$ (True - Pred)", hold=True, norm=norm_diff, cmap=cmap, cbar=True)
         
     # plt.tight_layout() doesn't always play nice with healpy mollview, 
     # but bounding box tight in savefig works well.
@@ -796,29 +797,42 @@ def plot_ttplot_pca_predicted(maps_true, M_predicted, comp_names=None, cmap='pla
 
 
 def plot_fractional_variance_matrix(
-    T: NDArray[float], X:NDArray[float],
+    T: NDArray[np.float64], 
+    X: NDArray[np.float64],
     pca_labels: List[str],
     sed_labels: List[str],
     save_path: Optional[str] = None,
-) -> plt.Figure:
+) -> tuple[plt.Figure, plt.Axes]: # Updated return type hint to match return statement
     """
     Plots the fractional variance matrix with values annotated in each cell.
     
     Parameters:
-        fractional_variance (np.ndarray): The variance matrix (N_pca, N_components).
+        T (np.ndarray): The transformation matrix mapping physical components to PCA space.
+        X (np.ndarray): The spatial map data for the physical components, potentially containing hp.UNSEEN.
         pca_labels (List[str]): Labels for the Y-axis (PCA modes).
         sed_labels (List[str]): Labels for the X-axis (Physical components).
         save_path (str, optional): Path to save the output figure.
     """
-    component_rms = np.std(X, axis=-1)
+    
+    # --- Scientific Context for Data Transformation ---
+    # Healpix maps use hp.UNSEEN (~ -1.63e30) to denote missing or masked sky pixels.
+    # If these extreme artificial values are included in standard statistical functions, 
+    # they will completely dominate the variance. We replace them with NaNs so that 
+    # np.nanstd computes the true physical standard deviation using only the valid sky pixels.
+    X_valid_pixels = np.where(X == hp.UNSEEN, np.nan, X)
+    
+    # Calculate the root-mean-square (standard deviation) ignoring the masked (NaN) pixels
+    component_rms = np.nanstd(X_valid_pixels, axis=-1)
+    
+    # Scale transformation matrix by the physical variation of each component
     scaled_T = T * component_rms[np.newaxis, :]
 
     variance_contribution = scaled_T ** 2
     total_variance_per_mode = np.sum(variance_contribution, axis=1, keepdims=True)
     fractional_variance = variance_contribution / total_variance_per_mode
 
-
     n_comp = np.min([len(sed_labels), len(pca_labels)])
+    
     # Create figure
     fig, ax = plt.subplots(figsize=(10, 8))
     
@@ -847,17 +861,16 @@ def plot_fractional_variance_matrix(
             val = fractional_variance[i, j]
             
             # Change text color based on background darkness for readability
-            # For 'viridis', values in the middle (0.4-0.8) might need black text, 
-            # while extremes (0.0 or 1.0) need white/black.
             text_color = "black" if val < 0.5 else "white"
             
-            # Format to 2 decimal places (e.g., 0.95)
+            # Format to scientific notation to clearly see small components
             ax.text(j, i, f"{val:.1e}",
                     ha="center", va="center", color=text_color, fontsize=11, weight='bold')
 
     fig.tight_layout()
     
     if save_path is not None:
+        # Assuming _ensure_path_exists is defined elsewhere in your module
         _ensure_path_exists(save_path)
         fig.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"Figure saved to: {save_path}")
@@ -932,7 +945,7 @@ def plot_residual_histograms(maps_true, maps_pred, component_labels=None, bins=8
         # Center line
         ax.axvline(0, color='#A60628', linestyle='--', linewidth=1.5, alpha=0.8) # Muted red
 
-        stats_text = f"$\mu = ${mean_val:.2e}\n$\sigma = ${std_val:.2e}"
+        stats_text = f"$\\mu = ${mean_val:.2e}\n$\\sigma = ${std_val:.2e}"
         ax.text(
             0.05, 0.95, stats_text, 
             transform=ax.transAxes, 

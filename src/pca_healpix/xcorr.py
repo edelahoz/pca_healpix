@@ -903,6 +903,7 @@ class MapXCorr:
         method: str = 'pearson',
         n_components: int = None,
         idx_exclude: int = None,
+        logs: bool = False,
     ) -> XCorrResult:
         """
         Compute correlations on the exact flat-sky square patch used by hp.gnomview.
@@ -925,37 +926,51 @@ class MapXCorr:
             
         template_names = [t.name for t in self.templates]
 
+        # Create one figure for the entire region extraction, reuse its ID for all maps, 
+        # and clear its axes explicitly after each projection. 
+        #  This eliminates using too much memory if called many times.
+        projection_fig = plt.figure(figsize=(1, 1))
+
         # Helper function to silently project a map using hp.gnomview
         def _get_projected_map(spherical_map):
-            # Suppress healpy console outputs and plot popups
+            """
+            Projects a HEALPix spherical map onto a 2D flat-sky array.
+            """
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                fig = plt.figure(figsize=(1, 1))
-                proj_map = hp.gnomview(
+                
+                # Use the shared figure ID to avoid allocating new memory for every tracer
+                projected_2d = hp.gnomview(
                     spherical_map,
                     rot=rot,
                     xsize=xsize,
                     ysize=xsize,
                     reso=reso,
                     return_projected_map=True,
-                    fig=fig.number,
-                    cbar=False, # Speed up rendering
+                    fig=projection_fig.number,
+                    cbar=False,
                     title=""
                 )
-                plt.close(fig)
-            return proj_map.flatten()
+                
+                # Explicitly clear all axes/artists from the figure to detach 
+                # the 2D arrays from matplotlib's backend cache.
+                projection_fig.clf()
+                
+            return projected_2d.flatten()
 
-        print(f"Projecting templates to flat sky for {region_name}...")
+        if logs: print(f"Projecting templates to flat sky for {region_name}...")
         flat_templates = []
         for t in self.templates:
             t_map = t.map_data[0] if t.map_data.ndim == 2 else t.map_data
             flat_templates.append(_get_projected_map(t_map))
 
-        print(f"Projecting components to flat sky for {region_name}...")
+        if logs: print(f"Projecting components to flat sky for {region_name}...")
         flat_components = []
         for idx in indices:
             c_map = self.component_maps[:, idx]
             flat_components.append(_get_projected_map(c_map))
+
+        plt.close(projection_fig)
 
         # Initialize correlation matrix
         n_templates = len(self.templates)
@@ -969,9 +984,6 @@ class MapXCorr:
                 # Create validity mask for the 2D projected pixels
                 valid = ~np.isnan(comp_flat) & ~np.isnan(temp_flat)
                 valid &= ~np.isinf(comp_flat) & ~np.isinf(temp_flat)
-                
-                # In projected maps, hp.UNSEEN often gets interpolated to a tiny negative number 
-                # (like -1.6375e30), so we filter values below a safe threshold
                 valid &= (comp_flat > -1e29) & (temp_flat > -1e29)
                 
                 c_valid = comp_flat[valid]
@@ -986,14 +998,13 @@ class MapXCorr:
                     if method == 'pearson':
                         corr = np.corrcoef(c_fluc, t_fluc)[0, 1]
                     else:
-                        from scipy.stats import spearmanr
                         corr = spearmanr(c_fluc, t_fluc)[0]
                         
                 corr_matrix[i, j] = float(corr)
                 pixel_corrs[f"{comp_names[i]}_{template_names[j]}"] = float(corr)
 
         # Build and return the result object
-        result = XCorrResult(
+        return XCorrResult(
             correlation_matrix=corr_matrix,
             component_names=comp_names,
             template_names=template_names,
@@ -1005,7 +1016,7 @@ class MapXCorr:
                 'xsize': xsize
             }
         )
-        return result
+
 
     def plot_aps_correlation_coefficient(
         self,
@@ -1036,9 +1047,9 @@ class MapXCorr:
         ax.set_xlabel(r'Multipole $\ell$', fontsize=12)
         ax.set_ylabel(r'Correlation Coefficient $r_\ell$', fontsize=12)
         
-        title = f'Harmonic Cross-Correlation ($r_\ell$): {comp_name} vs Templates'
+        title = f'Harmonic Cross-Correlation ($r_\\ell$): {comp_name} vs Templates'
         if result.metadata.get('nell_window'):
-            title += f"\n(Smoothed with $\Delta\ell = {result.metadata['nell_window']}$)"
+            title += f"\n(Smoothed with $\\Delta\\ell = {result.metadata['nell_window']}$)"
         ax.set_title(title, fontsize=14)
         
         # r_ℓ is mathematically bounded between -1 and +1
@@ -1090,10 +1101,10 @@ class MapXCorr:
             axes_flat = axes.flat
             
         if title is None:
-            title_str = 'Harmonic Space Cross-Correlation ($r_\ell$): Components vs. Templates'
+            title_str = r'Harmonic Space Cross-Correlation ($r_\ell$): Components vs. Templates'
             nell_window = result.metadata.get('nell_window')
             if nell_window is not None and nell_window > 1:
-                title_str += f'\n(Smoothed with $\Delta\ell = {nell_window}$)'
+                title_str += f'\n(Smoothed with $\\Delta\\ell = {nell_window}$)'
         else:
             title_str = title
             

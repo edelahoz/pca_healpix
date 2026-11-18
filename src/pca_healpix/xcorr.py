@@ -507,21 +507,32 @@ class MapXCorr:
             A 2D array of shape (n_pixels, n_components) containing the maps to be 
             analyzed (e.g., PCA components, difference maps, or residuals).
         mask : np.ndarray, optional
-            Boolean mask for analysis (True = include pixel in the correlation).
+            A base boolean mask for analysis (True = include pixel). This base mask 
+            is applied to all components, but additional invalid pixels (UNSEEN or NaN) 
+            are dynamically masked out per-component.
         """
         self.component_maps = component_maps
         self.nside = hp.npix2nside(component_maps.shape[0])
+        self.comp_names = comp_names
+        self.templates = []
+        
+        n_pixels, n_components = component_maps.shape
         
         if mask is None:
-            mask = np.ones(component_maps.shape[0], dtype=bool)
+            base_spatial_mask = np.ones(n_pixels, dtype=bool)
+        else:
+            base_spatial_mask = mask.astype(bool)
             
-            # Check for UNSEEN values across all components to prevent artifact correlations
-            unseen_in_maps = np.any(np.isclose(component_maps, hp.UNSEEN), axis=1)
-            mask &= ~unseen_in_maps
-
-        self.mask = mask
-        self.templates = []
-        self.comp_names = comp_names
+        self.masks = np.zeros((n_pixels, n_components), dtype=bool)
+        
+        for comp_idx in range(n_components):
+            current_component_map = component_maps[:, comp_idx]
+            
+            unseen_pixels = np.isclose(current_component_map, hp.UNSEEN)
+            nan_pixels = np.isnan(current_component_map)
+            invalid_pixels = unseen_pixels | nan_pixels
+            
+            self.masks[:, comp_idx] = base_spatial_mask & ~invalid_pixels
 
     def _prepare_for_aps(self, map_data: np.ndarray, mask: np.ndarray) -> np.ndarray:
         """
@@ -596,9 +607,9 @@ class MapXCorr:
         else:
             template_map = template.map_data
         
-        # Construct the valid-pixel mask
-        combined_valid_pixels = self.mask.astype(bool).copy()
-        
+        # Construct the valid-pixel mask using the specific component's mask
+        combined_valid_pixels = self.masks[:, component_idx].copy()
+
         if template.mask is not None:
             combined_valid_pixels &= template.mask.astype(bool)
             
@@ -662,8 +673,8 @@ class MapXCorr:
         comp_map = self.component_maps[:, component_idx]
         temp_map = template.map_data[0] if template.map_data.ndim == 2 else template.map_data
         
-        # Combine component mask with template mask
-        combined_mask = self.mask.copy()
+        # Combine the component-specific mask with the template mask
+        combined_mask = self.masks[:, component_idx].copy()
         if template.mask is not None:
             combined_mask &= template.mask.astype(bool)
             
@@ -781,6 +792,12 @@ class MapXCorr:
                     )
                     angular_ps[f"{comp_names[row_i]}_{template_names[j]}"] = aps_results
         
+        # Calculate the number of masked pixels for each included component
+        n_masked_pixels_per_comp = {
+            comp_names[row_i]: int(np.sum(~self.masks[:, comp_index]))
+            for row_i, comp_index in enumerate(indices)
+        }
+        
         result = XCorrResult(
             correlation_matrix=corr_matrix,
             component_names=comp_names,
@@ -792,9 +809,9 @@ class MapXCorr:
                 'n_templates': n_templates,
                 'method': method,
                 'lmax': lmax,
-                'nell_window': nell_window, # ADDED THIS
-                'n_masked_pixels': np.sum(~self.mask),
-                'n_total_pixels': len(self.mask)
+                'nell_window': nell_window,
+                'n_masked_pixels_per_component': n_masked_pixels_per_comp,
+                'n_total_pixels': self.component_maps.shape[0]             
             }
         )
         

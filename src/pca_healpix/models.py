@@ -7,6 +7,8 @@ from scipy.interpolate import interp1d
 from astropy.io import fits
 from pathlib import Path
 
+DATA_PATH = Path(__file__).parent.parent.parent / "data"
+
 # =====================================================================
 # Helper Functions for Physical SEDs
 # =====================================================================
@@ -27,12 +29,11 @@ _SPDUST_INTERP = None
 def _get_spdust_interpolator():
     """Lazily downloads and loads the SpDust template."""
     global _SPDUST_INTERP
-    if _SPDUST_INTERP is None:
-        module_directory = os.path.dirname(os.path.abspath(__file__))
+    if _SPDUST_INTERP is None: 
         filename = "emissivity.txt"
         url = "https://portal.nersc.gov/project/cmb/pysm-data/pysm_2/emissivity.txt"
 
-        file_path = os.path.join(module_directory, filename)
+        file_path = DATA_PATH / filename
         if not os.path.exists(file_path):
             print(f"Downloading {filename} from NERSC...")
             urllib.request.urlretrieve(url, file_path)
@@ -125,7 +126,7 @@ def get_galprop_template(
     if path_file is not None:
         file_path = Path(path_file) / filename
     else:
-        file_path = Path(__file__).parent / filename
+        file_path = DATA_PATH / filename
 
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Error: {file_path} not found.")

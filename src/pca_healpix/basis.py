@@ -493,14 +493,15 @@ def generate_me_basis(
         maps_expansion.append(D_COMPS[comp_name]['maps'][moment])
 
     A = build_expansion_matrix(sed_expansion)
-    Y = orthogonalize_basis(A)[-1]
+    R, Q = orthogonalize_basis(A)[1:]
     X = np.vstack(maps_expansion)
 
     return {
         "labels": sed_labels, 
         "mixing_matrix": A,
-        "physical_basis": X,
-        "orthonormal_basis": Y,
+        "physical_amplitudes": X,
+        "orthonormal_amplitudes": R @ X,
+        "orthonormal_basis": Q,
     }
 
 

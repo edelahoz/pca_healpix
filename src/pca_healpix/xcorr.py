@@ -14,6 +14,7 @@ from pathlib import Path
 import warnings
 from scipy.stats import spearmanr
 import pysm3
+import astropy.units as u
 import matplotlib.pyplot as plt
 from scipy.ndimage import uniform_filter1d
 
@@ -43,8 +44,10 @@ class XCorrResult:
     component_names: list[str]
     template_names: list[str]
     correlation_matrix: Optional[np.ndarray] = None
+    uncertainty_matrix: Optional[np.ndarray] = None
     angular_power_spectra: dict[str, dict] = None 
     pixel_correlations: dict[str, float] = None
+    pixel_uncertainties: dict[str, float] = None
     metadata: dict = None
     
     def __post_init__(self):
@@ -54,6 +57,8 @@ class XCorrResult:
             self.angular_power_spectra = {}
         if self.pixel_correlations is None:
             self.pixel_correlations = {}
+        if self.pixel_uncertainties is None:
+            self.pixel_uncertainties = {}
 
 
 class ForegroundTemplateGenerator:
@@ -242,7 +247,7 @@ class ForegroundTemplateGenerator:
         filepath = Path(filepath)
         
         # Read map
-        map_data = hp.read_map(str(filepath), field=field, verbose=False)
+        map_data = hp.read_map(str(filepath), field=field)
         nside = hp.npix2nside(len(map_data))
         
         # Upgrade/downgrade resolution if needed
@@ -292,7 +297,7 @@ class ForegroundTemplateGenerator:
         raise NotImplementedError("Need to be debugged")
         filepath = Path(filepath)
         
-        map_data = hp.read_map(str(filepath), field=field, verbose=False)
+        map_data = hp.read_map(str(filepath), field=field)
         nside = hp.npix2nside(len(map_data))
         
         if nside != self.nside:
@@ -912,6 +917,67 @@ class MapXCorr:
         
         return fig, ax
 
+    def compute_bootstrap_uncertainty(
+        self,
+        valid_component_pixels: np.ndarray,
+        valid_template_pixels: np.ndarray,
+        method: str = 'pearson',
+        n_bootstraps: int = 1000
+    ) -> tuple[float, float]:
+        """
+        Estimates the mean correlation coefficient and its 1-sigma uncertainty 
+        using empirical bootstrap resampling.
+        
+        By drawing random samples with replacement from the extracted patch pixels, 
+        we simulate the inherent spatial variance of the region. The spread (standard 
+        deviation) of the resulting correlation distribution provides a robust statistical 
+        uncertainty, accounting for local structures and noise that might bias a single measurement.
+        
+        Parameters:
+        -----------
+        valid_component_pixels : np.ndarray
+            1D array of valid (unmasked) pixels for the target component map.
+        valid_template_pixels : np.ndarray
+            1D array of valid (unmasked) pixels for the template map.
+        method : str
+            Correlation method ('pearson' or 'spearman').
+        n_bootstraps : int
+            Number of bootstrap iterations.
+            
+        Returns:
+        --------
+        mean_correlation : float
+            The mean correlation coefficient across all bootstrap iterations.
+        uncertainty_1sigma : float
+            The standard deviation of the correlation coefficients.
+        """
+        n_pixels = len(valid_component_pixels)
+        bootstrap_correlations = np.zeros(n_bootstraps)
+        
+        for i in range(n_bootstraps):
+            # Resample pixel indices with replacement
+            resampled_indices = np.random.choice(n_pixels, size=n_pixels, replace=True)
+            
+            resampled_component = valid_component_pixels[resampled_indices]
+            resampled_template = valid_template_pixels[resampled_indices]
+            
+            # Remove the mean (fluctuations only)
+            comp_fluctuations = resampled_component - np.mean(resampled_component)
+            temp_fluctuations = resampled_template - np.mean(resampled_template)
+            
+            if method == 'pearson':
+                # [0, 1] extracts the cross-correlation off-diagonal element
+                corr = np.corrcoef(comp_fluctuations, temp_fluctuations)[0, 1]
+            else:
+                corr = spearmanr(comp_fluctuations, temp_fluctuations)[0]
+                
+            bootstrap_correlations[i] = corr
+            
+        mean_correlation = float(np.mean(bootstrap_correlations))
+        uncertainty_1sigma = float(np.std(bootstrap_correlations))
+        
+        return mean_correlation, uncertainty_1sigma
+
     def compute_gnomonic_correlations(
         self,
         lon, lat, patch_size_deg, 
@@ -921,9 +987,11 @@ class MapXCorr:
         n_components: int = None,
         idx_exclude: int = None,
         logs: bool = False,
+        n_bootstraps: int = 1000,
     ) -> XCorrResult:
         """
         Compute correlations on the exact flat-sky square patch used by hp.gnomview.
+        Includes optional bootstrap uncertainty estimation.
         """
         rot = (lon, lat, 0.0)
         reso = patch_size_deg * 60.0 / xsize
@@ -989,10 +1057,12 @@ class MapXCorr:
 
         plt.close(projection_fig)
 
-        # Initialize correlation matrix
+        # Initialize correlation matrix and uncertainty matrix
         n_templates = len(self.templates)
         corr_matrix = np.zeros((len(indices), n_templates))
+        uncert_matrix = np.zeros((len(indices), n_templates))
         pixel_corrs = {}
+        pixel_uncerts = {}
 
         # Compute correlations on the flattened 2D arrays
         for i, comp_flat in enumerate(flat_components):
@@ -1008,29 +1078,44 @@ class MapXCorr:
                 
                 if len(c_valid) < 2:
                     corr = np.nan
+                    uncert = np.nan
                 else:
-                    c_fluc = c_valid - np.mean(c_valid)
-                    t_fluc = t_valid - np.mean(t_valid)
-                    
-                    if method == 'pearson':
-                        corr = np.corrcoef(c_fluc, t_fluc)[0, 1]
+                    if n_bootstraps > 0:
+                        corr, uncert = self.compute_bootstrap_uncertainty(
+                            c_valid, t_valid, method=method, n_bootstraps=n_bootstraps
+                        )
                     else:
-                        corr = spearmanr(c_fluc, t_fluc)[0]
+                        c_fluc = c_valid - np.mean(c_valid)
+                        t_fluc = t_valid - np.mean(t_valid)
+                        
+                        if method == 'pearson':
+                            corr = np.corrcoef(c_fluc, t_fluc)[0, 1]
+                        else:
+                            corr = spearmanr(c_fluc, t_fluc)[0]
+                            
+                        uncert = 0.0 # Standard fallback if bootstrap disabled
                         
                 corr_matrix[i, j] = float(corr)
-                pixel_corrs[f"{comp_names[i]}_{template_names[j]}"] = float(corr)
+                uncert_matrix[i, j] = float(uncert)
+                
+                key = f"{comp_names[i]}_{template_names[j]}"
+                pixel_corrs[key] = float(corr)
+                pixel_uncerts[key] = float(uncert)
 
         # Build and return the result object
         return XCorrResult(
             correlation_matrix=corr_matrix,
+            uncertainty_matrix=uncert_matrix,
             component_names=comp_names,
             template_names=template_names,
             angular_power_spectra=None, # Not valid for tiny flat sky patches
             pixel_correlations=pixel_corrs,
+            pixel_uncertainties=pixel_uncerts,
             metadata={
                 'region': region_name,
                 'method': method,
-                'xsize': xsize
+                'xsize': xsize,
+                'n_bootstraps': n_bootstraps
             }
         )
 

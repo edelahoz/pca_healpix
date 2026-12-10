@@ -6,3 +6,17 @@ __pycache__/
 
 *egg-info/
 **/*egg-info/
+
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+
+# Optional external data downloaded by pca_healpix.
+data/*
+
+# Local release artifacts.
+output/
+
+
+data/

@@ -6,11 +6,17 @@ build-backend = "setuptools.build_meta"
 name = "pca_healpix"
 version = "0.1.0"
 description = "Healpix PCA utilities"
+readme = "README.md"
+license = {file = "LICENSE"}
 authors = [
     {name = "Elena de la Hoz"}
 ]
+requires-python = ">=3.10"
 
-dependencies = ["numpy", "healpy", "matplotlib", "pysm3"]
+dependencies = ["numpy", "scipy", "astropy", "healpy", "matplotlib", "pysm3"]
+
+[project.urls]
+Repository = "https://github.com/edelahoz/pca_healpix"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

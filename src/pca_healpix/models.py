@@ -1,11 +1,11 @@
-import os
 import math
-import urllib.request
 import numpy as np
 import scipy.constants as cte
 from scipy.interpolate import interp1d
 from astropy.io import fits
 from pathlib import Path
+
+from .data import get_galprop_file, get_spdust_file
 
 DATA_PATH = Path(__file__).parent.parent.parent / "data"
 
@@ -25,18 +25,17 @@ def mbb(nu, nu0, beta_d, T):
 
 # --- AME Specific Helpers ---
 _SPDUST_INTERP = None
+_SPDUST_INTERP_PATH = None
 
-def _get_spdust_interpolator():
-    """Lazily downloads and loads the SpDust template."""
-    global _SPDUST_INTERP
-    if _SPDUST_INTERP is None: 
-        filename = "emissivity.txt"
-        url = "https://portal.nersc.gov/project/cmb/pysm-data/pysm_2/emissivity.txt"
-
-        file_path = DATA_PATH / filename
-        if not os.path.exists(file_path):
-            print(f"Downloading {filename} from NERSC...")
-            urllib.request.urlretrieve(url, file_path)
+def _get_spdust_interpolator(*, data_dir=None, download=True):
+    """Lazily finds, downloads, and loads the SpDust template."""
+    global _SPDUST_INTERP, _SPDUST_INTERP_PATH
+    file_path = get_spdust_file(
+        source_dir=DATA_PATH,
+        data_dir=data_dir,
+        download=download,
+    )
+    if _SPDUST_INTERP is None or _SPDUST_INTERP_PATH != file_path:
         
         freq_temp, emiss_temp = np.loadtxt(file_path, unpack=True)
         _SPDUST_INTERP = interp1d(
@@ -45,22 +44,32 @@ def _get_spdust_interpolator():
             bounds_error=False, 
             fill_value=-np.inf
         )
+        _SPDUST_INTERP_PATH = file_path
     return _SPDUST_INTERP
 
-def evaluate_spdust_template(nu):
+def evaluate_spdust_template(nu, *, data_dir=None, download=True):
     """Evaluates the underlying SpDust template at given frequency/frequencies."""
-    interp = _get_spdust_interpolator()
+    interp = _get_spdust_interpolator(data_dir=data_dir, download=download)
     log_emiss = interp(np.log(nu))
     return np.exp(log_emiss)
 
-def get_spdust_sed(freqs, nu_peak, nu_ref, nu_peak_ref=30.0, uds_conv=1.0):
+def get_spdust_sed(
+    freqs,
+    nu_peak,
+    nu_ref,
+    nu_peak_ref=30.0,
+    uds_conv=1.0,
+    *,
+    data_dir=None,
+    download=True,
+):
     """Core function to calculate the AME SpDust SED matching PySM3's implementation."""
     freqs = np.asarray(freqs)
     nu_eval = freqs * (nu_peak_ref / nu_peak)
     nu_ref_eval = nu_ref * (nu_peak_ref / nu_peak)
     
-    emiss = evaluate_spdust_template(nu_eval)
-    emiss_ref = evaluate_spdust_template(nu_ref_eval)
+    emiss = evaluate_spdust_template(nu_eval, data_dir=data_dir, download=download)
+    emiss_ref = evaluate_spdust_template(nu_ref_eval, data_dir=data_dir, download=download)
     
     sed = (emiss / emiss_ref) * (nu_ref / freqs)**2
     return sed * uds_conv
@@ -121,15 +130,16 @@ def get_galprop_template(
         filename="COM_CompMap_Synchrotron-commander_0256_R2.00.fits", 
         alpha_shift=0.26, 
         path_file=None,
+        data_dir=None,
+        download=True,
         **_
     ):
-    if path_file is not None:
-        file_path = Path(path_file) / filename
-    else:
-        file_path = DATA_PATH / filename
-
-    if not os.path.exists(file_path):
-        raise FileNotFoundError(f"Error: {file_path} not found.")
+    file_path = get_galprop_file(
+        filename=filename,
+        source_dir=path_file or DATA_PATH,
+        data_dir=data_dir,
+        download=download,
+    )
     
     with fits.open(file_path) as hdul:
         nu_data_ghz = hdul[2].data['NU']  

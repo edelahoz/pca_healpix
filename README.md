@@ -51,7 +51,7 @@ See the docstrings in `dataset.py`, `config.py`, `fit.py`, and `results.py` for 
 
 ## Tutorial
 
-The repository includes a small end-to-end notebook at [`examples/tutorial_pysm_pca.ipynb`](examples/tutorial_pysm_pca.ipynb), with the equivalent runnable script at [`examples/tutorial_pysm_pca.py`](examples/tutorial_pysm_pca.py). It generates noiseless `nside=64` PySM `s1` synchrotron and `d1` thermal-dust intensity maps at Haslam 408 MHz, the five WMAP bands, and the nine Planck frequencies, fits eight PCA components, plots the eigenvalues/eigenvectors and component maps, and compares the result with a parametric model used.
+The repository includes a small end-to-end notebook at [`examples/tutorial_pysm_pca.ipynb`](examples/tutorial_pysm_pca.ipynb). It generates noiseless `nside=64` PySM `s1` synchrotron and `d1` thermal-dust intensity maps at Haslam 408 MHz, the five WMAP bands, and the nine Planck frequencies, fits eight PCA components, plots the eigenvalues/eigenvectors and component maps, and compares the result with a parametric model used.
 
 ## Optional external data
 

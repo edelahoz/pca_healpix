@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+title: "pca_healpix"
+message: "If you use pca_healpix in research, please cite the associated preprint."
+type: software
+authors:
+  - family-names: "de la Hoz"
+    given-names: "Elena"
+repository-code: "https://github.com/edelahoz/pca_healpix"
+license: "GPL-3.0-only"
+version: "0.1.0"
+date-released: "2026-12-28"
+preferred-citation:
+  type: article
+  title: "Probing the AME and PAH Connection via Multi-Frequency PCA"
+  authors:
+    - family-names: "de la Hoz"
+      given-names: "Elena"
+    - family-names: "Kogut"
+      given-names: "Alan"
+    - family-names: "Chuss"
+      given-names: "David T."
+    - family-names: "Sponseller"
+      given-names: "Danielle"
+    - family-names: "Wolf"
+      given-names: "Dylan A."
+  year: 2026
+  publisher: "arXiv"
+  url: "https://arxiv.org/abs/2612.15811"
+  eprint: "2612.15811"

@@ -2,6 +2,14 @@
 
 Utilities for principal-component analysis of multi-frequency HEALPix maps and for comparing PCA components with astrophysical foreground models.
 
+## Citation
+
+If you use this package in research, please cite the associated preprint:
+
+> Elena de la Hoz, Alan Kogut, David T. Chuss, Danielle Sponseller, and Dylan A. Wolf, “Probing the AME and PAH Connection via Multi-Frequency PCA,” arXiv:2612.15811 [astro-ph.GA] (2026). [arXiv](https://arxiv.org/abs/2612.15811)
+
+The repository also includes this citation in [`CITATION.cff`](CITATION.cff).
+
 
 ## Installation
 
@@ -41,6 +49,10 @@ result = fit_pca(dataset, PCAConfig(n_components=3))
 
 See the docstrings in `dataset.py`, `config.py`, `fit.py`, and `results.py` for input conventions and result fields.
 
+## Tutorial
+
+The repository includes a small end-to-end notebook at [`examples/tutorial_pysm_pca.ipynb`](examples/tutorial_pysm_pca.ipynb), with the equivalent runnable script at [`examples/tutorial_pysm_pca.py`](examples/tutorial_pysm_pca.py). It generates noiseless `nside=64` PySM `s1` synchrotron and `d1` thermal-dust intensity maps at Haslam 408 MHz, the five WMAP bands, and the nine Planck frequencies, fits eight PCA components, plots the eigenvalues/eigenvectors and component maps, and compares the result with a parametric model used.
+
 ## Optional external data
 
 The repository does not distribute the Planck or PySM data files. They are downloaded only if a model that needs them is used.
@@ -68,15 +80,6 @@ The data sources are:
 
 Please follow the source projects' attribution and citation requirements when using those data.
 
-## Tests
-
-Run the test suite from the repository root:
-
-```bash
-PYTHONPATH=src python -m pytest -q
-```
-
-The data-download test requires network access if the optional files are not already present in `data/`.
 
 ## License
 
